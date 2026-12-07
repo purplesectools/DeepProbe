@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.pyc
+
+# Virtual env
+.venv/
+
+# Logs / DB
+*.log
+*.sqlite3
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# App data (DO NOT COMMIT)
+out/
+memory/
+
+# Secrets
+.env
+
+# DeepProbe outputs and local data
+out/
+memory/
+iocs/*
+!iocs/README.md
+.pytest_cache/
+
+# ATT&CK map refresh state
+attack/.update_status.json
+attack/*.tmp
+
+# Local virtual environments
+venv/
+env/
+
+# Extracted payloads and dumps are live malware
+*.dmp

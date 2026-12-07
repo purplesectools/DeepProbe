@@ -1,0 +1,17 @@
+# DeepProbe is designed for a dark theme. Without this, Streamlit follows the browser/OS setting,
+# and in light mode its widgets (tables, tabs, expanders) clash with DeepProbe's dark styling.
+[theme]
+base = "dark"
+primaryColor = "#2ecc71"
+backgroundColor = "#0d1117"
+secondaryBackgroundColor = "#161b22"
+textColor = "#e6edf3"
+
+[server]
+maxUploadSize = 200
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"   # hide the developer toolbar (Deploy button)

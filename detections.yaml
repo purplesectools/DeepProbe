@@ -1,0 +1,1272 @@
+# detections.yaml
+schema_version: 2.0   # DeepProbe 2.0: Volatility 3 v2.28 names, JSON parsing
+
+volatility:
+  prefer: v3
+  v3_binaries: ["vol", "volatility3"]
+  v2_binaries: ["vol.py"]
+
+scoring:
+  mode: sum               # sum all matched detection weights
+  severity_bands:
+    - { label: "Informational", max: 1 } # Weight 1
+    - { label: "Low",          max: 4 } # Weight 2-4
+    - { label: "Medium",       max: 8 } # Weight 5-8
+    - { label: "High",         max: 14 } # Weight 9-14
+    - { label: "Critical",     max: 999 } # Weight 15+
+  # Bands for the image's TOTAL score.  The bands above rate a single finding; using them for
+  # the sum made any two medium findings "Critical".  Calibrated on: a clean image (~2),
+  # the InCTF NotchItUp CTF image with no malware (~48 -> Medium), and the multi-stage
+  # attack test scenario (~370 -> Critical).
+  total_bands:
+    - { label: "Informational", max: 4 }
+    - { label: "Low",           max: 19 }
+    - { label: "Medium",        max: 49 }
+    - { label: "High",          max: 99 }
+    - { label: "Critical",      max: 100000 }
+
+os_profiles:
+
+  windows:
+    plugins:
+      # Names are Volatility 3 v2.28 canonical names (windows.malware.* etc.).  Old names
+      # still work through deepprobe/vol.py PLUGIN_ALIASES.  Every plugin is run with the
+      # JSON renderer; "format" is no longer used.  Order = priority: fast, high-value
+      # plugins first so the first findings appear within minutes.
+      - { name: "windows.pslist" }
+      - { name: "windows.cmdline" }
+      - { name: "windows.netscan" }
+      - { name: "windows.malware.malfind" }
+      - { name: "windows.malware.psxview" }
+      - { name: "windows.handles" }
+      - { name: "windows.dlllist" }
+      - { name: "windows.privileges" }
+      - { name: "windows.malware.ldrmodules" }
+      - { name: "windows.malware.hollowprocesses" }
+      - { name: "windows.malware.suspicious_threads" }
+      - { name: "windows.malware.pebmasquerade" }
+      - { name: "windows.etwpatch" }
+      - { name: "windows.svcscan" }
+      - { name: "windows.registry.scheduled_tasks" }
+      - { name: "windows.psscan" }
+      - { name: "windows.pstree" }
+      - { name: "windows.sessions" }
+      - { name: "windows.getsids" }
+      - { name: "windows.envars" }
+      - { name: "windows.consoles" }   # Windows 10+
+      - { name: "windows.cmdscan" }    # Windows 7-10 console command history
+      - { name: "windows.iat" }
+      - { name: "windows.vadinfo" }
+      - { name: "windows.ssdt" }
+      - { name: "windows.callbacks" }
+      - { name: "windows.modules" }
+      - { name: "windows.modscan" }
+      - { name: "windows.devicetree" }
+      - { name: "windows.registry.hivelist" }
+      - { name: "windows.registry.hivescan" }
+      - { name: "windows.registry.getcellroutine" }
+      - { name: "windows.registry.userassist" }
+      - { name: "windows.registry.amcache" }
+      - { name: "windows.shimcachemem" }
+      - { name: "windows.filescan" }
+      # Removed: windows.apihooks, windows.clipboard (Volatility 2 only), windows.registry.shimcache
+      # (use windows.shimcachemem), windows.statistics (page counts only), windows.pedump (needs
+      # --pid/--base), windows.vadwalk/thrdscan/suspended_threads/verinfo (no engine uses them),
+      # windows.strings (runs only when --strings-file is given), windows.netstat (netscan covers it).
+      # windows.registry.printkey runs once per configured key, driven by the registry rules.
+
+    engines:
+      - engine_id: network_enrichment
+        description: Enriches network connections with geographic and reputation data.
+
+    detections:
+
+      - id: correlation_persistence_execution
+        title: Linked indicators (Persistence + Execution)
+        narrative: "Links an autostart mechanism (service, scheduled task or Run key) with unusual execution (unknown process, temp-folder execution, suspicious command line or parent). Together they can mean an attacker keeping a foothold; how strong the link is depends on whether they share a process."
+        mitre: ["T1543.003", "T1053", "T1059", "TA0002", "T1547.001"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["scheduled_tasks_suspicious", "services_suspicious", "registry_run_key_persistence"]
+              secondary_ids: ["unknown_process_name", "exec_from_tmp", "filescan_suspicious_names", "suspicious_cmdline_args", "unusual_parent_child"]
+
+      - id: correlation_cred_access_injection
+        title: Linked indicators (Credential Access + Injection)
+        narrative: "Links a handle to LSASS (where Windows keeps credentials) with injected or suspicious code, or an unknown process, in the same process. That combination is how credential theft tools work; the confidence shows how closely they are tied."
+        mitre: ["T1003.001", "T1055"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["handles_lsass_access"]
+              secondary_ids: ["injected_code_executing", "malfind_injection", "unknown_process_name", "suspicious_cmdline_args"]
+
+      - id: correlation_evasion_network
+        title: Linked indicators (Evasion + Network Activity)
+        narrative: "Links hidden, injected or unlinked code with suspicious network activity. If both are in the same process, that process may be remotely controlled."
+        mitre: ["T1055", "T1071", "TA0011"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["psxview_hidden", "injected_code_executing", "malfind_injection", "ldr_unlinked_module"]
+              secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "suspicious_port_activity"]
+
+      # --- NEW CORRELATION RULES ---
+      - id: correlation_kernel_rootkit
+        title: Linked indicators (Kernel tampering + hidden objects)
+        narrative: "Links kernel-level changes (system-call table, callbacks, registry routines, hidden drivers) with hidden processes, modules or hives. That combination is typical of a rootkit and needs specialist confirmation."
+        mitre: ["T1014", "T1685"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["ssdt_hooks_suspicious", "kernel_callbacks_suspicious", "registry_getcellroutine_hooked", "modules_hidden_vs_modscan"]
+              secondary_ids: ["psxview_hidden", "ldr_unlinked_module", "registry_orphan_hives"]
+
+      - id: correlation_evasive_execution
+        title: Linked indicators (Suspicious memory execution + unusual process)
+        narrative: "Links code running from memory without a file (injected images, suspicious executable memory, threads outside modules) with an unusual process identity or location."
+        mitre: ["T1055", "T1036"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["injected_code_executing", "malfind_injection", "vad_exec_private", "iat_redirection", "threads_start_outside_module"]
+              secondary_ids: ["unknown_process_name", "exec_from_tmp", "suspicious_cmdline_args", "verinfo_mismatch"]
+
+      # --- Network Related Detections (Critical - Weight: 15) ---
+      - id: suspicious_network_malicious_ip
+        title: Network connections to malicious IPs
+        narrative: "A connection goes to an address listed in your threat-intelligence or IOC files. Treat it as attacker infrastructure until shown otherwise."
+        mitre: [T1071]
+        weight: 15
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: malicious_reputation
+            match: [{ field: "reputation", value: "Malicious", operator: "==" }]
+          - rule_id: suspicious_reputation
+            match: [{ field: "reputation", value: "Suspicious", operator: "==" }]
+
+      - id: suspicious_network_enrichment
+        title: Network connections to suspicious foreign locations
+        narrative: "The system is communicating with IP addresses located in countries identified as suspicious. While not inherently malicious, traffic to these locations can indicate unauthorized activity, data exfiltration, or communication with command and control infrastructure in high-risk regions."
+        mitre: []
+        weight: 4  # country-only signal; needs --online-enrichment
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: suspicious_location_ru
+            match: [{ field: country, value: "RU" }]
+          - rule_id: suspicious_location_cn
+            match: [{ field: country, value: "CN" }]
+          - rule_id: suspicious_location_kp
+            match: [{ field: country, value: "KP" }]
+          - rule_id: suspicious_location_ir
+            match: [{ field: country, value: "IR" }]
+          - rule_id: suspicious_location_cu
+            match: [{ field: country, value: "CU" }]
+
+      - id: suspicious_connection
+        title: Suspicious external connection (non-whitelisted)
+        narrative: "An unexpected network connection to a server outside your trusted network was found. This could indicate an an attacker communicating with a remote server for control, data exfiltration, or downloading more malicious tools."
+        mitre: []
+        weight: 4  # any non-allowlisted external connection; context, not proof
+        max_contribution: 4
+        engine: suspicious_connection
+        enabled: true
+        evidence_fields: ["pid","owner","ForeignAddr","ForeignPort","LocalAddr","LocalPort","State"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+          allow_ports_ref: "baseline.network.allow_ports"
+          plugin_preference: ["windows.netstat", "windows.netscan"]
+
+      - id: suspicious_port_activity
+        title: Suspicious port activity (known bad ports)
+        narrative: "Network connections are using ports that are commonly associated with malware, backdoors, or unauthorized communication. Attackers often use non-standard or obscure ports to evade detection."
+        mitre: []
+        weight: 8
+        engine: suspicious_port_activity
+        enabled: true
+        evidence_fields: ["pid", "owner", "Proto", "LocalPort", "ForeignPort"]
+        params:
+          suspicious_ports: [31337, 4444, 1337, 8888, 9999, 10000, 6881, 6969, 2222, 9001, 9030, 9050, 9051, 9150]  # + Tor relay/SOCKS ports
+
+      # --- Confirmed Detections (High - Weight: 10) ---
+      - id: psxview_hidden
+        title: Hidden or unlinked process (psxview mismatch)
+        narrative: "A process is missing from at least one of the lists Windows keeps of running processes. Rootkits hide processes this way; exited processes and capture smear can also cause gaps."
+        mitre: [T1014]
+        weight: 10
+        engine: psxview_hidden
+        enabled: true
+        evidence_fields: ["pid","name","pslist","psscan","thrdscan","csrss"]
+
+      - id: handles_lsass_access
+        title: LSASS access by non-system process (credential dumping)
+        narrative: "A program that is not part of the core operating system is accessing sensitive memory belonging to the Local Security Authority Subsystem Service (LSASS). This is highly indicative of an attempt to steal user credentials (usernames and passwords), which attackers use to move laterally in a network."
+        mitre: ["T1003.001"]
+        weight: 10
+        engine: handles_dangerous_access
+        enabled: true
+        evidence_fields: ["requestor_pid","requestor_name","target_pid","target_name","GrantedAccess"]
+        params:
+          target_process_regex: "(?i)^lsass\\.exe$"
+          access_regex: "(?i)(PROCESS_VM_(READ|WRITE|OPERATION)|PROCESS_CREATE_THREAD|PROCESS_DUP_HANDLE)"  # query-only access is normal (AV, Task Manager)
+
+      - id: injected_code_executing
+        title: Program image injected into memory and running
+        narrative: "A program image (PE header) sits in private memory that has no file on disk behind it, and threads of the process are running from that memory. Two independent sources agree: malfind saw the image, and the thread list shows execution starting inside it."
+        mitre: ["T1055"]
+        weight: 15
+        engine: injected_code_executing
+        enabled: true
+        evidence_fields: ["pid","process","Start","End","Protection","ThreadsStartingHere","SamePayloadAs","Extraction","SHA256","PE","PECompileTime","PEImphash","SuspiciousAPIs","NetworkStrings","YARA"]
+        params:
+          ignore_processes: ["EMET_Agent.exe", "EMET_Service.exe"]
+
+      - id: malfind_injection
+        title: Suspicious executable memory (malfind)
+        narrative: "Volatility's malfind found private executable memory with content in it (code or a PE header) but no thread running from it. Packers, JIT engines and security tools can also do this, so it needs review."
+        mitre: ["T1055"]
+        weight: 10
+        engine: malfind_injection
+        enabled: true
+        evidence_fields: ["pid","process","Start","Protection","Memory","PEHeader","ZeroBytes","Assessment","Why"]
+        params:
+          ignore_processes: ["EMET_Agent.exe", "EMET_Service.exe"]  # exploit-mitigation tools create RWX hooks by design
+          keywords: ["mimikatz", "invoke-mimikatz", "meterpreter", "cobalt", "beacon", "powershell -enc"]
+
+      - id: executable_memory_context
+        title: Executable memory flagged by malfind but holding no code
+        narrative: "malfind flags every executable region without a file. On inspection these regions are empty allocations or Windows heap sections, so they are listed for completeness, not as evidence of injection."
+        mitre: []
+        weight: 1
+        engine: executable_memory_context
+        enabled: true
+        evidence_fields: ["pid","process","Start","Protection","Memory","ZeroBytes","HeapSignature","Assessment","Why"]
+        params:
+          ignore_processes: ["EMET_Agent.exe", "EMET_Service.exe"]
+
+      - id: hollowed_process
+        title: Hollowed process detected
+        narrative: "A legitimate program (process) has had its original memory content entirely replaced with malicious code. This technique, known as 'process hollowing,' is used by advanced malware to disguise itself as a trusted process and evade detection."
+        mitre: ["T1055.012"]
+        weight: 10
+        engine: hollowed_process
+        enabled: true
+        evidence_fields: ["pid","process","Details"]
+        params:
+          keywords: ["svchost.exe", "explorer.exe"]
+
+      - id: ldr_unlinked_module
+        title: Unlinked or mapped module anomaly (LdrModules)
+        narrative: "A loaded program component (DLL or module) is hidden from standard system lists or loaded in an unusual way. This is a common tactic for stealthy code execution and evasion by malware, making it harder for security tools to see what's running."
+        mitre: [T1055]
+        weight: 10
+        engine: ldr_unlinked_module
+        enabled: true
+        evidence_fields: ["pid","process","Base","Path","InLoad","InInit","InMem"]
+        params:
+          temp_like_paths:
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\"
+            - "\\\\application data\\\\"                       # Windows XP/2003 profile paths
+            - "\\\\local settings\\\\(temp|application data)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\downloads\\\\"
+            - "\\\\recycle"
+
+      # --- NEW High / Medium Detections (added; schema unchanged) ---
+      - id: ssdt_hooks_suspicious
+        title: Suspicious SSDT hooks (kernel tampering)
+        narrative: "System call table entries point outside expected kernel modules. This strongly suggests kernel-level hooking by rootkits or EDR tampering."
+        mitre: [T1014]
+        weight: 10
+        engine: windows_ssdt_hooks
+        enabled: true
+        evidence_fields: ["Index","Table","Target","OwnerModule","Notes"]
+        params:
+          allowed_modules_regex: "(?i)(ntoskrnl|win32k|ntkrnl|hal)\\.sys"
+
+      - id: kernel_callbacks_suspicious
+        title: "Live kernel callback handler outside every known driver"
+        narrative: "A callback found by walking a live kernel notification list points to code that is in no loaded or carved driver. Rootkits register callbacks like this; a specialist needs to verify it."
+        mitre: [T1014]
+        weight: 10
+        engine: windows_callbacks_suspicious
+        enabled: true
+        evidence_fields: ["Type","Callback","Source","OwnerModule","OwnerResolution","Meaning"]
+        params:
+          known_good_modules_regex: "(?i)(ntoskrnl|win32k|hal|fltmgr|ndis|tcpip)\\.sys"
+
+      - id: kernel_callbacks_unverified
+        title: "Kernel callback with unknown ownership"
+        narrative: "A callback structure whose owning driver could not be established: carved from pool memory (possibly freed), an invalid pointer, or the driver list was unavailable. Unknown ownership is not proof of a rootkit."
+        mitre: []
+        weight: 3
+        engine: windows_callbacks_unverified
+        enabled: true
+        evidence_fields: ["Type","Callback","Source","OwnerModule","OwnerResolution","Assessment","Meaning"]
+
+      - id: iat_redirection
+        title: IAT redirection to non-module memory
+        narrative: "Import Address Table entries resolved to regions not backed by expected modules, indicating inline hooks or userland patching."
+        mitre: ["T1055","T1685"]
+        weight: 10
+        engine: iat_redirection
+        enabled: false  # windows.iat reports import-slot addresses, not resolved targets; hooks cannot be seen
+        evidence_fields: ["pid","process","Module","Function","ResolvedTo","RegionType"]
+
+      - id: vad_exec_private
+        title: Executable private memory regions (VAD)
+        narrative: "Private writable and executable memory that malfind did not inspect. Unpacked or injected code is often staged like this, but JIT engines and WoW64 produce it too."
+        mitre: ["T1055"]
+        weight: 5  # only regions no other memory rule reports; JIT and WoW64 processes produce benign RWX regions
+        engine: vad_private_rx
+        enabled: true
+        evidence_fields: ["pid","process","Start","End","Protection","Tag","File"]
+        params:
+          jit_process_allowlist: ["chrome.exe", "msedge.exe", "firefox.exe", "iexplore.exe", "msedgewebview2.exe", "teams.exe", "code.exe", "slack.exe", "discord.exe", "java.exe", "javaw.exe", "node.exe", "EMET_Agent.exe", "EMET_Service.exe"]
+          require_executable: true
+
+      - id: threads_start_outside_module
+        title: Thread running from executable memory with no file behind it
+        narrative: "A thread's start address lies in executable memory that is not part of any loaded file. Shellcode runs like this; some JIT engines and packers do too. Null or impossible start addresses are excluded and reported separately."
+        mitre: ["T1055"]
+        weight: 10
+        engine: threads_start_outside_module
+        enabled: true
+        evidence_fields: ["pid","name","TID","Address","AddressClass","Meaning","region"]
+
+      - id: thread_start_unavailable
+        title: Thread start address not available
+        narrative: "Volatility flagged these threads, but their start address is null or lies in the first 64 KB that Windows never maps, so it is not a real code address. This is missing data, not evidence of code execution."
+        mitre: []
+        weight: 0
+        engine: thread_start_unavailable
+        enabled: true
+        evidence_fields: ["pid","name","TID","Address","AddressClass","Meaning"]
+
+      - id: netscan_beacon_like
+        title: Beacon-like network pattern
+        narrative: "Outbound connections from unusual processes to remote hosts/ports consistent with C2 beaconing."
+        mitre: ["T1071"]
+        weight: 10
+        engine: netscan_beacon_like
+        enabled: true
+        evidence_fields: ["pid","owner","LocalAddr","LocalPort","ForeignAddr","ForeignPort","State"]
+        params:
+          suspicious_process_regex: "(?i)(rundll32|regsvr32|wmic|mshta|powershell|wscript|cscript|certutil|cmd)\\.exe"
+
+      - id: verinfo_mismatch
+        title: "System binary masquerading (name/path mismatch or PEB spoofing)"
+        narrative: "Product/Company fields do not match filename or path, or missing version info for binaries in system directories."
+        mitre: ["T1036"]
+        weight: 5
+        engine: verinfo_mismatch
+        enabled: true
+        evidence_fields: ["pid","process","Path","CompanyName","ProductName","FileDescription"]
+        params:
+          system_dir_regex: "(?i)\\\\windows\\\\(system32|syswow64)\\\\"
+
+      - id: strings_sensitive_iocs
+        title: Sensitive IOCs in process memory (strings)
+        narrative: "Credentials, toolnames, URLs, or encoded commands found in process memory; attributed to owning PID."
+        mitre: [T1552]
+        weight: 5
+        engine: strings_ioc_match
+        enabled: true  # runs only when --strings-file is given
+        evidence_fields: ["pid","process","Offset","String"]
+        params:
+          patterns:
+            - "(?i)password="
+            - "(?i)Authorization:"
+            - "(?i)Invoke-"
+            - "(?i)mimikatz"
+            - "(?i)(http|https)://[a-z0-9\\.-]+"
+            - "(?i)\\b[A-Za-z0-9+/=]{20,}\\b"
+
+      - id: modules_hidden_vs_modscan
+        title: Hidden kernel modules (list vs scan)
+        narrative: "Modules found by pool scan (modscan) but not in module list indicate hidden drivers/rootkits."
+        mitre: ["T1014"]
+        weight: 10
+        engine: modules_vs_modscan_diff
+        enabled: true
+        evidence_fields: ["Module","Base","PresentInList","PresentInScan"]
+
+      - id: registry_getcellroutine_hooked
+        title: Registry hive GetCellRoutine hook
+        narrative: "Hooked registry GetCellRoutine indicates registry virtualization/tampering to hide keys/values."
+        mitre: [T1014]
+        weight: 10
+        engine: registry_getcellroutine_hook
+        enabled: true
+        evidence_fields: ["Hive","Status","HookTarget"]
+
+      - id: registry_orphan_hives
+        title: Orphan or hidden registry hives (hivescan)
+        narrative: "Hives present by scan but not by list-walk suggest hidden/off-book configuration or persistence."
+        mitre: ["T1112","T1014"]
+        weight: 5
+        engine: registry_orphan_hives
+        enabled: false  # hivescan and hivelist offsets are in different address spaces; not comparable
+        evidence_fields: ["HivePath","Offset","PresentInList"]
+
+      - id: statistics_profile_anomaly
+        title: System statistics anomaly vs baseline
+        narrative: "Unusual counts of processes/threads/handles or memory profile outliers for the OS build; may indicate staging or tampering."
+        mitre: ["TA0005"]
+        weight: 2
+        engine: statistics_baseline_anomaly
+        enabled: false  # windows.statistics only reports page counts
+        evidence_fields: ["Metric","Value","ExpectedRange"]
+
+      # --- Probable Detections (Medium - Weight: 5) ---
+      - id: suspicious_cmdline_args
+        title: Process with suspicious command-line arguments
+        narrative: "A program is running with unusual or encoded instructions (command-line arguments). These arguments are often used by malware for stealthy execution, to download additional tools, or to bypass security features without being easily recognized."
+        mitre: [T1059]
+        weight: 5
+        engine: suspicious_cmdline
+        enabled: true
+        evidence_fields: ["pid", "name", "command_line"]
+        params:
+          suspicious_keywords:
+            - "-enc" # PowerShell encoded command
+            - "-nop" # PowerShell NoProfile
+            - "-w hidden" # Hidden window
+            - "IEX" # Invoke-Expression
+            - "Invoke-" # Common for PowerShell scripts
+            - "powershell.exe -c"
+            - "cmd.exe /c"
+            - "regsvr32 /s /u /i:" # For Squiblydoo
+            - "mshta.exe" # For HTML Application attacks
+            - "[System.Convert]::FromBase64String"
+            - "/c " # Generic cmd.exe execution
+            - "bitsadmin /transfer" # BITSAdmin for downloads
+            - "wmic process call create" # WMIC for process creation
+
+      - id: registry_run_key_persistence
+        title: Suspicious entry in Run/RunOnce registry keys
+        narrative: "An unusual program is configured to automatically launch every time the system starts up or a user logs in. This is a very common method used by malware to maintain persistent access and ensure it runs after a reboot."
+        mitre: [T1547.001]
+        weight: 5
+        engine: registry_printkey_matches
+        enabled: true
+        evidence_fields: ["Key", "Name", "Decoded"]
+        params:
+          keys:
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Run'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run'
+            - 'Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows\\Run'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\RunServices'
+            - 'Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run'
+            - 'Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce'
+          value_regex: '(?i)(\\(temp|appdata|application data|local settings|programdata|downloads|users\\public)\\|powershell|wscript|cscript|mshta|rundll32|regsvr32|certutil|bitsadmin|cmd(\.exe)?\s+/c|\.(js|jse|vbs|vbe|ps1|bat|hta)\b)'  # only run entries pointing at risky locations or script hosts
+
+      - id: unknown_process_name
+        title: Unknown process image (not in baseline)
+        narrative: "A program is running on the system that is not recognized as a standard or approved process from your baseline. This could indicate the presence of unauthorized software, malware, or a custom tool deployed by an attacker."
+        mitre: []
+        weight: 2  # fires on anything not in the baseline
+        max_contribution: 2
+        engine: unknown_process_name
+        enabled: true
+        evidence_fields: ["pid","name","path"]
+        params:
+          process_whitelist_ref: "baseline.process_whitelist"
+
+      - id: unusual_parent_child
+        title: Suspicious parent–child process relationship
+        narrative: "A command shell process (cmd.exe) was launched by a parent process other than the standard Windows explorer.exe or other common shells. This could indicate malicious activity, such as an attacker executing commands directly from a compromised application or a service, bypassing standard user interaction."
+        mitre: [T1059]
+        weight: 5
+        engine: parent_child_analysis
+        enabled: true
+        evidence_fields: ["parent_name", "parent_pid", "child_name", "child_pid", "command_line"]
+        params:
+          child_process: "cmd.exe"
+          known_good_parents:
+            - "explorer.exe"
+            - "cmd.exe"
+            - "powershell.exe"
+            - "wscript.exe"
+            - "cscript.exe"
+            - "taskeng.exe"
+            - "setup.exe"
+            - "msiexec.exe"
+
+      - id: services_suspicious
+        title: Suspicious service ImagePath (user-writable path or unknown)
+        narrative: "A system service is configured to run its executable from a suspicious, user-writable, or unusual location. This is a common method for malware to establish persistence and ensure it starts with the system, often disguised as a legitimate service."
+        mitre: [T1543.003]
+        weight: 5
+        engine: services_suspicious
+        enabled: true
+        evidence_fields: ["ServiceName","ServiceType","ImagePath","Start","Pid"]
+        params:
+          temp_like_paths:
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\"
+            - "\\\\application data\\\\"                       # Windows XP/2003 profile paths
+            - "\\\\local settings\\\\(temp|application data)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\downloads\\\\"
+            - "\\\\programdata\\\\.*\\\\temp"
+            - "\\\\windows\\\\temp"
+            - "\\\\public\\\\"
+
+      - id: scheduled_tasks_suspicious
+        title: Suspicious scheduled task (script in user-writable path)
+        narrative: "A task is set to automatically run at specific times, but it launches a script or program from a suspicious or user-writable location. This is a common method for attackers to maintain persistence on a system, ensuring their malicious code is executed regularly."
+        mitre: ["T1053.005"]
+        weight: 5
+        engine: scheduled_tasks_suspicious
+        enabled: true
+        evidence_fields: ["TaskName","ImagePath","Arguments","User"]
+        params:
+          temp_like_paths:
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\"
+            - "\\\\application data\\\\"                       # Windows XP/2003 profile paths
+            - "\\\\local settings\\\\(temp|application data)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\downloads\\\\"
+            - "\\\\programdata\\\\.*\\\\temp"
+          risky_exts: ["js","jse","vbs","vbe","ps1","bat","cmd","hta","py","dll","exe"]
+
+      - id: shimcache_user_writable
+        title: Program in a user-writable folder recorded by Shimcache
+        narrative: "The Application Compatibility Cache recorded an executable in a temporary or user profile folder. This shows the file existed there; it does not by itself prove when, or that, it ran."
+        mitre: []
+        weight: 5
+        engine: shimcache_user_writable
+        enabled: true
+        evidence_fields: ["Path","FileLastModified","CacheEntryUpdated","Meaning"]
+        params:
+          temp_like_paths:
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\"
+            - "\\\\application data\\\\"
+            - "\\\\local settings\\\\(temp|application data)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\(downloads|desktop)\\\\"
+            - "\\\\documents and settings\\\\[^\\\\]+\\\\desktop\\\\"
+            - "\\\\recycle"
+
+      - id: userassist_suspicious
+        title: UserAssist indicates suspicious GUI-launched items
+        narrative: "Windows keeps a record of programs launched by the user through the graphical interface. This finding indicates a suspicious program (like a command prompt or PowerShell) was run directly by a user, which can suggest malicious activity or an attacker directly interacting with the system."
+        mitre: []
+        weight: 5
+        engine: userassist_suspicious
+        enabled: true
+        evidence_fields: ["Path","Count","LastUpdated"]
+        params:
+          any_path_contains: ["powershell","cmd.exe","wscript","cscript","regsvr32","rundll32",".py",".vbs",".js","mshta","certutil","bitsadmin"]
+
+      - id: sessions_anomalous
+        title: Anomalous logon session or SID usage
+        narrative: "An unusual or suspicious user logon session was detected. This could indicate unauthorized access, an attacker attempting to blend in, or a legitimate account being misused for malicious purposes to move around the network."
+        mitre: ["T1078","T1550"]
+        weight: 5
+        engine: sessions_anomalous
+        enabled: false  # Volatility 3 sessions has no auth-package column; engine now flags shells by session owner
+        evidence_fields: ["SessionId","User","AuthPackage","LogonType","Pid","Process"]
+        params:
+          suspicious_auth_packages: ["NTLM", "Negotiate", "Kerberos"]
+          ignore_users_ref: "baseline.sessions.ignore_users"
+
+      - id: filescan_suspicious_names
+        title: Files with suspicious names or locations (file objects in memory)
+        narrative: "Files with suspicious names or in unusual locations (like temporary folders or downloads) were found in the system's memory. This often indicates that an attacker has staged tools, scripts, or sensitive data on the system, including files that might have been deleted from disk but are still active."
+        mitre: []
+        weight: 2
+        max_contribution: 2
+        engine: filescan_path_match
+        enabled: true
+        evidence_fields: ["Offset","Path"]
+        params:
+          any_path_contains:
+            - "\\\\users\\\\[^\\\\]+\\\\desktop\\\\"
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\local\\\\temp\\\\"
+            - "\\\\local settings\\\\temp\\\\"
+            - "\\\\application data\\\\"
+            - "\\\\documents and settings\\\\[^\\\\]+\\\\desktop\\\\"
+            - "\\\\downloads\\\\"
+            - "(deleted)"
+            - "\\\\programdata\\\\"
+          any_file_ext: ["py","py.txt","ps1","vbs","js","exe","bat","cmd","hta","vbe","jse"]
+          any_name_contains: ["mimikatz","invoke-","meterpreter","cobalt","beacon","powershell",
+                               "secret","password","loot","dump","creds","nc.exe","privesc",
+                               "psexec","sccm","certutil","bitsadmin","lazagne","procdump",
+                               "sharp","rce","exploit","backdoor","shellcode","stager"]
+
+      - id: registry_recentdocs_py_exe
+        title: RecentDocs shows scripts/binaries of interest
+        narrative: "Windows tracks recently accessed documents and applications. This finding shows that suspicious script or executable files were recently opened or interacted with by a user, which could indicate a user running malicious content or an attacker preparing for execution."
+        mitre: []
+        weight: 2
+        engine: registry_printkey_match
+        enabled: true
+        evidence_fields: ["Hive","Key","Name","Decoded"]
+        params:
+          keys:
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.py'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.exe'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.js'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.vbs'
+            - 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RecentDocs\\.ps1'
+          value_regex: "(?i)(evil|demon|mimikatz|nc\\.(exe|ps1)|powershell -enc|vip\\.txt|cobalt|beacon|c2|payload|exploit|backdoor|shellcode|stager)"
+
+      - id: handles_dangerous_access
+        title: Dangerous process/thread handle access (general)
+        narrative: "A program has obtained unusually powerful or dangerous access rights to another running program or its internal components. This could mean it's trying to manipulate or inject code into a legitimate process, which is a common technique for malware to hide or elevate privileges."
+        mitre: [T1055]
+        weight: 2
+        max_contribution: 2
+        engine: handles_dangerous_access
+        enabled: true
+        evidence_fields: ["requestor_pid","requestor_name","target_pid","target_name","GrantedAccess"]
+        params:
+          access_regex: "(?i)(PROCESS_VM_WRITE|PROCESS_CREATE_THREAD|THREAD_SET_CONTEXT|WRITE_DAC|WRITE_OWNER)"  # injection-capable rights on another process
+
+      - id: dumpit_present
+        title: "Memory acquisition tool present (expected if it captured this image)"
+        narrative: "A memory acquisition tool (like DumpIt or WinPMEM) was detected on the system. While these tools are legitimate for forensic purposes, attackers can also use them to collect sensitive data (like credentials) from memory for later analysis."
+        mitre: []
+        weight: 1  # usually the tool that captured this image; context, not compromise
+        engine: filescan_path_match
+        enabled: true
+        evidence_fields: ["Offset","Path"]
+        params:
+          any_name_contains: ["dumpit.exe","winpmem","ramcapture","fmem"]
+
+      # --- NEW Windows Detection Rules ---
+      - id: exec_from_tmp
+        title: Process executing from temporary/user-writable directory
+        narrative: "A process is running from a temporary or user-writable directory (e.g. %TEMP%, %APPDATA%, Downloads). Legitimate applications rarely execute from these paths. This is a very common staging technique used by malware after initial delivery."
+        mitre: []
+        weight: 10
+        engine: exec_from_tmp
+        enabled: true
+        evidence_fields: ["pid", "name", "path"]
+        params:
+          temp_like_paths:
+            - "\\\\temp\\\\"
+            - "\\\\appdata\\\\"
+            - "\\\\application data\\\\"                       # Windows XP/2003 profile paths
+            - "\\\\local settings\\\\(temp|application data)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\downloads\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\desktop\\\\"     # programs run straight from the desktop
+            - "\\\\documents and settings\\\\[^\\\\]+\\\\(desktop|my documents)\\\\"
+            - "\\\\users\\\\[^\\\\]+\\\\documents\\\\"
+            - "\\\\programdata\\\\.*\\\\temp"
+            - "\\\\windows\\\\temp"
+            - "\\\\public\\\\"
+
+      - id: lsass_credential_dump
+        title: LSASS credential dump tool or pattern detected
+        narrative: "A command line or injected memory region matches known credential dumping tools or patterns targeting LSASS. This strongly indicates an attacker is attempting to harvest credentials for lateral movement or privilege escalation."
+        mitre: [T1003.001]
+        weight: 15
+        engine: lsass_credential_dump
+        enabled: true
+        evidence_fields: ["pid", "name", "command_line", "Notes"]
+
+      - id: entropy_anomaly
+        title: High-entropy executable memory (packed shellcode)
+        narrative: "Private memory regions with executable permissions show abnormally high Shannon entropy, strongly suggesting packed, encrypted, or obfuscated shellcode. Legitimate code typically has much lower entropy."
+        mitre: ["T1055", "T1027"]
+        weight: 10
+        engine: entropy_anomaly
+        enabled: false  # vadinfo has no region bytes; needs region dumps (planned)
+        evidence_fields: ["pid", "process", "Start", "End", "Protection", "Entropy", "Notes"]
+        params:
+          threshold: 7.0
+
+      # ── Modern Attack Technique Detections ────────────────────────────────
+
+      - id: amsi_bypass
+        title: AMSI bypass attempt detected
+        narrative: "Signs that the Windows script-scanning interface (AMSI) was patched or disabled in a process. Malware does this so its scripts are not inspected."
+        mitre: [T1685]
+        weight: 10
+        engine: amsi_bypass
+        enabled: true
+        evidence_fields: ["pid", "name", "command_line", "pattern", "Notes"]
+
+      - id: etw_patching
+        title: ETW or audit-log disablement detected
+        narrative: "Event Tracing for Windows (ETW) or Windows Event Log service is being patched, cleared, or disabled. Attackers do this to blind detection tools and remove forensic evidence of their activity. Clearing event logs before or during an attack is a well-known defense evasion technique."
+        mitre: [T1685]
+        weight: 8
+        engine: etw_patching
+        enabled: true
+        evidence_fields: ["pid", "name", "command_line", "pattern", "Notes"]
+
+      - id: token_impersonation
+        title: "Sensitive privilege explicitly enabled (SeDebug/SeImpersonate/...)"
+        narrative: "A non-system process is holding a Token handle with impersonation or duplication rights. Token impersonation allows an attacker to execute code under a different user's identity — typically SYSTEM or a domain admin — without knowing their credentials. This is a key privilege escalation technique."
+        mitre: [T1134]
+        weight: 10
+        engine: token_impersonation
+        enabled: true
+        evidence_fields: ["pid", "name", "access_mask", "Notes"]
+
+      - id: lateral_movement_ports
+        title: Lateral movement network activity (SMB/WinRM/RPC)
+        narrative: "A non-system process is making outbound connections on ports commonly used for lateral movement: SMB (445), WinRM (5985/5986), or DCOM/RPC (135). These are the same protocols abused by PsExec, WMI remote execution, and 'Pass-the-Hash' attacks to spread through the network."
+        mitre: [T1021]
+        weight: 8
+        engine: lateral_movement_ports
+        enabled: true
+        evidence_fields: ["pid", "name", "ForeignAddr", "ForeignPort", "State", "Notes"]
+
+      - id: wmi_suspicious_spawn
+        title: WMI or MMC spawning suspicious child process
+        narrative: "WmiPrvSE.exe (Windows WMI Provider) or mmc.exe is spawning command shells, script interpreters, or utility binaries. This is a hallmark of remote WMI execution (wmic /node:, Invoke-WmiMethod) — an attacker's common method for lateral movement and remote code execution that bypasses many endpoint controls."
+        mitre: [T1047]
+        weight: 8
+        engine: wmi_suspicious_spawn
+        enabled: true
+        evidence_fields: ["pid", "name", "parent_pid", "parent_name", "Notes"]
+
+      - id: lolbin_enhanced
+        title: Living-off-the-Land binary abuse (targeted patterns)
+        narrative: "A signed Windows binary is being used in a way consistent with known attack techniques: certutil as a download tool, mshta loading remote HTML applications, rundll32 running JavaScript, regsvr32 loading remote scriptlets (Squiblydoo), or msiexec installing remote packages. These patterns go far beyond normal administrative use."
+        mitre: [T1218]
+        weight: 8
+        engine: lolbin_enhanced
+        enabled: true
+        evidence_fields: ["pid", "name", "command_line", "lolbin", "Notes"]
+
+      - id: archive_staging
+        title: Archive file staged in suspicious location (pre-exfiltration)
+        narrative: "Archive files (zip, rar, 7z, tar) were found in temporary directories, the user's Desktop, or Downloads folder. Attackers commonly compress and archive sensitive data immediately before exfiltrating it. The presence of unexpected archives in these locations — especially alongside outbound connections — is a strong exfiltration indicator."
+        mitre: ["T1560.001", "T1074.001"]
+        weight: 5
+        engine: archive_staging
+        enabled: true
+        evidence_fields: ["Offset", "Path", "Notes"]
+
+      - id: exfil_connections
+        title: Suspicious high-volume outbound connections (data exfiltration)
+        narrative: "A non-browser process has five or more simultaneous established outbound connections to external IP addresses. Legitimate applications rarely maintain this many concurrent external connections. This pattern is consistent with data exfiltration via multiple upload streams or a C2 beacon maintaining redundant connections."
+        mitre: ["T1041"]
+        weight: 7
+        engine: exfil_connections
+        enabled: true
+        evidence_fields: ["pid", "name", "connection_count", "unique_ips", "sample_ips", "Notes"]
+
+      # ── New Correlation Rules (Modern Techniques) ──────────────────────────
+
+      - id: correlation_evasion_priv_esc
+        title: Linked indicators (Evasion + Privilege Escalation)
+        narrative: "This is a severe finding. Security tool blinding (AMSI bypass or ETW patching) is combined with privilege escalation indicators (token impersonation or process injection). The attacker is simultaneously disabling detection and gaining elevated privileges — a pattern consistent with advanced ransomware and APT post-exploitation toolkits."
+        mitre: ["T1685", "T1134", "T1027", "T1055"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["amsi_bypass", "etw_patching"]
+              secondary_ids: ["token_impersonation", "injected_code_executing", "malfind_injection", "handles_lsass_access"]
+
+      - id: correlation_lolbin_chain
+        title: Linked indicators (LOLBin Execution Chain)
+        narrative: "LOLBin abuse is chained with persistence or network activity. A trusted Windows binary is being weaponized for execution, followed by persistence mechanisms or C2 communication. This multi-stage pattern is characteristic of fileless malware and living-off-the-land attacks that deliberately avoid touching disk with malicious files."
+        mitre: ["T1218", "T1071", "T1547.001", "T1053"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["lolbin_enhanced", "wmi_suspicious_spawn"]
+              secondary_ids: ["suspicious_connection", "netscan_beacon_like", "registry_run_key_persistence", "scheduled_tasks_suspicious"]
+
+      - id: correlation_exfil_chain
+        title: Linked indicators (Data Staging + Exfiltration)
+        narrative: "Links archive files (possible staged data) with outbound or suspicious network activity. That combination fits data theft; check what the archives contain."
+        mitre: ["T1560.001", "T1041", "T1048", "T1074"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["archive_staging"]
+              secondary_ids: ["exfil_connections", "suspicious_connection", "suspicious_network_enrichment"]
+
+      # --- NEW Correlation Rules ---
+      - id: correlation_lateral_movement
+        title: Linked indicators (Lateral Movement Indicators)
+        narrative: "Links credential access or injected code with network activity on remote-administration ports. That combination fits an attacker moving to other machines."
+        mitre: ["T1021", "T1078", "T1550"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["handles_lsass_access", "lsass_credential_dump", "injected_code_executing", "malfind_injection"]
+              secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "netscan_beacon_like"]
+
+      - id: correlation_credential_dumping
+        title: Linked indicators (Credential Dumping Chain)
+        narrative: "Links signs of LSASS memory access or dumping with injection or staged files. That combination fits credential theft."
+        mitre: ["T1003.001", "T1055", "T1105"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["lsass_credential_dump", "handles_lsass_access"]
+              secondary_ids: ["injected_code_executing", "malfind_injection", "exec_from_tmp", "filescan_suspicious_names", "entropy_anomaly"]
+
+      - id: correlation_defense_evasion
+        title: Linked indicators (Defense Evasion Chain)
+        narrative: "Multiple defense evasion techniques are being used simultaneously. Hidden processes, unlinked modules, and high-entropy memory together indicate a sophisticated attacker actively working to avoid detection while maintaining access."
+        mitre: ["T1014", "T1027", "T1055", "T1036"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["psxview_hidden", "ldr_unlinked_module", "entropy_anomaly"]
+              secondary_ids: ["verinfo_mismatch", "exec_from_tmp", "unusual_parent_child", "injected_code_executing", "malfind_injection"]
+
+      - id: correlation_discovery
+        title: Linked indicators (Active Discovery + Staging)
+        narrative: "Links discovery or staging activity with other suspicious findings. How closely they are tied is shown by the confidence."
+        mitre: ["T1082", "T1057", "T1105", "T1059"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["suspicious_cmdline_args", "userassist_suspicious"]
+              secondary_ids: ["exec_from_tmp", "filescan_suspicious_names", "registry_run_key_persistence", "scheduled_tasks_suspicious"]
+
+      - id: envars_secrets
+        title: Secret-looking environment variable (password, token, key)
+        narrative: "An environment variable whose name suggests a password, token or key is set in one or more processes. Users and scripts sometimes stash credentials or archive passwords this way; attackers do too. The value is shown so the analyst can judge whether it unlocks other evidence."
+        mitre: ["T1552"]
+        weight: 3
+        engine: envars_secrets
+        enabled: true
+        params:
+          ignore_variables: ["PSModulePath"]
+
+      - id: console_command_history
+        title: Console command history recovered
+        narrative: "Commands typed into command prompts were recovered from memory. This is context rather than a detection: it shows what a user or intruder ran interactively."
+        mitre: ["T1059.003"]
+        weight: 1
+        engine: console_history
+        enabled: true
+
+      - id: ransomware_indicators
+        title: Ransomware indicators (decryptor/ransom note, encrypted files, shadow-copy deletion)
+        narrative: "Traces typical of ransomware were found: a ransom note or decryptor program, files with known ransomware extensions, or commands that delete Volume Shadow Copies and backups so files cannot be restored. Treat the host as compromised: isolate it and escalate immediately."
+        mitre: ["T1486", "T1490"]
+        weight: 12
+        engine: ransomware_indicators
+        enabled: true
+
+      - id: correlation_ransomware_execution
+        title: Linked indicators (Ransomware running from a user folder)
+        narrative: "Ransomware indicators are tied to processes started from a user-writable folder, or to processes that talk to known-bad ports. This is the pattern of an active ransomware infection."
+        mitre: ["T1486", "T1204.002"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        params:
+          correlation_pairs:
+            - primary_ids: ["ransomware_indicators"]
+              secondary_ids: ["exec_from_tmp", "suspicious_port_activity", "unknown_process_name", "netscan_beacon_like"]
+
+
+  linux:
+    plugins:
+      - { name: "linux.pslist" }
+      - { name: "linux.psaux" }
+      - { name: "linux.sockstat" }
+      - { name: "linux.malware.malfind" }
+      - { name: "linux.bash" }
+      - { name: "linux.envars" }
+      - { name: "linux.lsof" }
+      - { name: "linux.psscan" }
+      - { name: "linux.malware.check_syscall" }
+      - { name: "linux.malware.check_modules" }
+      - { name: "linux.malware.hidden_modules" }
+      - { name: "linux.lsmod" }
+      - { name: "linux.library_list" }
+
+    detections:
+      - id: suspicious_network_malicious_ip
+        title: Network connections to malicious IPs
+        narrative: "A connection goes to an address listed in your threat-intelligence or IOC files. Treat it as attacker infrastructure until shown otherwise."
+        mitre: [T1071]
+        weight: 15
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: malicious_reputation
+            match:
+              - field: "reputation"
+                value: "Malicious"
+                operator: "=="
+          - rule_id: suspicious_reputation
+            match:
+              - field: "reputation"
+                value: "Suspicious"
+                operator: "=="
+
+      - id: suspicious_network_enrichment
+        title: Network connections to suspicious foreign locations
+        narrative: "The system is communicating with IP addresses located in countries identified as suspicious. While not inherently malicious, traffic to these locations can indicate unauthorized activity, data exfiltration, or communication with command and control infrastructure in high-risk regions."
+        mitre: []
+        weight: 4  # country-only signal; needs --online-enrichment
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: suspicious_location_ru
+            match: [{ field: country, value: "RU" }]
+          - rule_id: suspicious_location_cn
+            match: [{ field: country, value: "CN" }]
+          - rule_id: suspicious_location_kp
+            match: [{ field: country, value: "KP" }]
+          # FR and BE removed — NATO allies, generates excessive false positives
+          - rule_id: suspicious_location_ir
+            match: [{ field: country, value: "IR" }]
+          - rule_id: suspicious_location_cu
+            match: [{ field: country, value: "CU" }]
+
+      - id: suspicious_connection
+        title: Suspicious external connection
+        narrative: "An unexpected network connection to a server outside your trusted network was found. This could indicate an attacker communicating with a remote server for control, data exfiltration, or downloading more malicious tools."
+        mitre: []
+        weight: 4  # any non-allowlisted external connection; context, not proof
+        max_contribution: 4
+        engine: suspicious_connection
+        enabled: true
+        evidence_fields: ["pid","owner","ForeignAddr","ForeignPort","LocalAddr","LocalPort","State"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+          allow_ports_ref: "baseline.network.allow_ports"
+          
+      - id: suspicious_port_activity
+        title: Suspicious port activity (known bad ports)
+        narrative: "Network connections are using ports that are commonly associated with malware, backdoors, or unauthorized communication. Attackers often use non-standard or obscure ports to evade detection."
+        mitre: []
+        weight: 8
+        engine: suspicious_port_activity
+        enabled: true
+        evidence_fields: ["pid", "owner", "Proto", "LocalPort", "ForeignPort"]
+        params:
+          suspicious_ports: [31337, 4444, 1337, 8888, 9999, 10000, 6881, 6969, 2222]
+      
+      - id: correlation_evasion_network
+        title: Linked indicators (Evasion + Network Activity)
+        narrative: "Links hidden, injected or unlinked code with suspicious network activity. If both are in the same process, that process may be remotely controlled."
+        mitre: ["T1055", "T1071", "TA0011"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["linux_hidden_process"]
+              secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "suspicious_port_activity"]
+
+      - id: linux_hidden_process
+        title: Hidden process (pslist vs psscan mismatch)
+        narrative: "A program running on the system is hidden from standard process lists, but is detected by deeper scans. This indicates potential rootkit activity or other advanced evasion techniques used by malware to operate undetected on Linux."
+        mitre: ["T1055"]
+        weight: 10
+        engine: linux_hidden_process
+        enabled: true
+        evidence_fields: ["pid","name","pslist_present","psscan_present"]
+
+      - id: linux_syscall_hooks
+        title: Potential syscall hooks detected
+        narrative: "Unauthorized modifications were detected to the system call tables (syscalls). This is a highly advanced technique often used by rootkits to intercept or redirect core operating system functions, allowing them to gain deep control and hide malicious activity."
+        mitre: ["T1014"]
+        weight: 10
+        engine: linux_syscall_hooks
+        enabled: true
+        evidence_fields: ["Syscall","HookOwner","Address","Notes"]
+
+      - id: linux_unsigned_module
+        title: Suspicious/unsigned kernel module
+        narrative: "An unsigned or unexpected program component (kernel module) is loaded directly into the Linux kernel. Kernel modules run with the highest privileges, and unsigned or unknown modules are a strong indicator of a malicious rootkit or backdoor designed to deeply compromise the system."
+        mitre: ["T1014"]
+        weight: 10
+        engine: linux_unsigned_module
+        enabled: true
+        evidence_fields: ["module","reason"]
+      
+      - id: lsof_suspicious_open
+        title: Suspicious open file (deleted/tmp) with context
+        narrative: "A running program has an active connection (open file handle) to a file that has been deleted from disk or is located in a temporary directory. This often indicates that malware has staged or executed transient files, which are then deleted to avoid detection."
+        mitre: ["T1105","T1106"]
+        weight: 5
+        engine: lsof_suspicious_open
+        enabled: true
+        evidence_fields: ["pid","comm","fd","type","node","path","cmdline"]
+        params:
+          any_path_contains: ["/tmp/", "/dev/shm/", "/var/tmp/", "(deleted)"]
+          any_name_contains: ["(deleted)"]
+
+      - id: exec_from_tmp
+        title: Executable/script from /tmp or /dev/shm
+        narrative: "A program or script is running directly from a temporary directory (like `/tmp` or `/dev/shm`), which is highly unusual for legitimate applications. This is a common tactic for malware to execute itself from a non-standard and often less-monitored location."
+        mitre: []
+        weight: 12
+        engine: exec_from_tmp
+        enabled: true
+        evidence_fields: ["pid","name","path"]
+        params:
+          temp_like_paths: ["/tmp/", "/dev/shm/", "/var/tmp/", "/home/[^/]+/Downloads/"]
+
+      - id: bash_history_suspicious
+        title: Suspicious commands in Bash history
+        narrative: "Commands that are often associated with malicious activities (e.g., downloading tools, deleting logs, privilege escalation attempts) were found in the user's Bash command history. This suggests a user, or an attacker using a user's account, has performed suspicious actions on the system."
+        mitre: ["T1059.004", "T1070.003"]
+        weight: 5
+        engine: bash_history_grep
+        enabled: true
+        evidence_fields: ["User", "Command"]
+        params:
+          suspicious_keywords:
+            - "wget"
+            - "curl"
+            - "nc "
+            - "chmod +x"
+            - "rm -rf"
+            - "shred"
+            - "python -c"
+            - "perl -e"
+            - "php -r"
+            - "cat /etc/shadow"
+            - "sudo su"
+            - "sshpass"
+            - "msfvenom"
+            - "/dev/tcp/"
+
+      # --- NEW Linux Detection Rules ---
+      - id: linux_ldpreload
+        title: LD_PRELOAD / LD_LIBRARY_PATH hijacking detected
+        narrative: "A process has LD_PRELOAD or LD_LIBRARY_PATH set in its environment, which forces custom shared libraries to load before system libraries. Attackers use this to intercept system calls, hook functions, or inject malicious code into legitimate processes without modifying them on disk."
+        mitre: ["T1574.006"]
+        weight: 10
+        engine: linux_ldpreload
+        enabled: true
+        evidence_fields: ["pid", "process", "Variable", "Value", "Notes"]
+
+      - id: linux_cron_persistence
+        title: Cron/at-based persistence indicators
+        narrative: "Commands in bash history or open file handles point to cron or at-job manipulation. Attackers commonly abuse cron to ensure their malicious code re-executes after reboots or on a schedule, maintaining persistent access to the system."
+        mitre: ["T1053.003"]
+        weight: 8
+        engine: linux_cron_persistence
+        enabled: true
+        evidence_fields: ["source", "Command", "Notes"]
+
+      - id: correlation_linux_evasion_network
+        title: High-Confidence Linux Threat (Evasion + Network)
+        narrative: "Hidden processes or library hijacking combined with suspicious network connections strongly indicate an active Linux compromise. The attacker is hiding their presence while maintaining command and control communication."
+        mitre: ["T1055", "T1071", "T1574.006"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["linux_hidden_process", "linux_ldpreload", "linux_unsigned_module"]
+              secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "suspicious_port_activity"]
+
+  macos:
+    plugins:
+      - { name: "mac.pslist" }
+      - { name: "mac.psaux" }
+      - { name: "mac.netstat" }
+      - { name: "mac.malfind" }
+      - { name: "mac.bash" }
+      - { name: "mac.lsof" }
+      - { name: "mac.mount" }
+      - { name: "mac.dmesg" }
+      # Removed: mac.sessions, mac.volumes (not in Volatility 3)
+
+    detections:
+      - id: suspicious_network_malicious_ip
+        title: Network connections to malicious IPs
+        narrative: "A connection goes to an address listed in your threat-intelligence or IOC files. Treat it as attacker infrastructure until shown otherwise."
+        mitre: [T1071]
+        weight: 15
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: malicious_reputation
+            match:
+              - field: "reputation"
+                value: "Malicious"
+                operator: "=="
+          - rule_id: suspicious_reputation
+            match:
+              - field: "reputation"
+                value: "Suspicious"
+                operator: "=="
+
+      - id: suspicious_network_enrichment
+        title: Network connections to suspicious foreign locations
+        narrative: "The system is communicating with IP addresses located in countries identified as suspicious. While not inherently malicious, traffic to these locations can indicate unauthorized activity, data exfiltration, or communication with command and control infrastructure in high-risk regions."
+        mitre: []
+        weight: 4  # country-only signal; needs --online-enrichment
+        engine: network_enrichment
+        enabled: true
+        evidence_fields: ["ip", "country", "isp", "reputation"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+        logic:
+          - rule_id: suspicious_location_ru
+            match: [{ field: country, value: "RU" }]
+          - rule_id: suspicious_location_cn
+            match: [{ field: country, value: "CN" }]
+          - rule_id: suspicious_location_kp
+            match: [{ field: country, value: "KP" }]
+          # FR and BE removed — NATO allies, generates excessive false positives
+          - rule_id: suspicious_location_ir
+            match: [{ field: country, value: "IR" }]
+          - rule_id: suspicious_location_cu
+            match: [{ field: country, value: "CU" }]
+
+      - id: suspicious_connection
+        title: Suspicious external connection
+        narrative: "An unexpected network connection to a server outside your trusted network was found. This could indicate an attacker communicating with a remote server for control, data exfiltration, or downloading more malicious tools."
+        mitre: []
+        weight: 4  # any non-allowlisted external connection; context, not proof
+        max_contribution: 4
+        engine: suspicious_connection
+        enabled: true
+        evidence_fields: ["pid","owner","ForeignAddr","ForeignPort","LocalAddr","LocalPort","State"]
+        params:
+          allow_cidrs_ref: "baseline.network.allow_cidrs"
+          allow_ports_ref: "baseline.network.allow_ports"
+          
+      - id: suspicious_port_activity
+        title: "Suspicious port activity (known bad ports)"
+        narrative: "Network connections are using ports that are commonly associated with malware, backdoors, or unauthorized communication. Attackers often use non-standard or obscure ports to evade detection."
+        mitre: []
+        weight: 8
+        engine: suspicious_port_activity
+        enabled: true
+        evidence_fields: ["pid", "owner", "Proto", "LocalPort", "ForeignPort"]
+        params:
+          suspicious_ports: [31337, 4444, 1337, 8888, 9999, 10000, 6881, 6969, 2222]
+      
+      - id: correlation_evasion_network
+        title: Linked indicators (Evasion + Network Activity)
+        narrative: "Links hidden, injected or unlinked code with suspicious network activity. If both are in the same process, that process may be remotely controlled."
+        mitre: ["T1055", "T1071", "TA0011"]
+        weight: 15
+        engine: correlated_findings
+        enabled: true
+        evidence_fields: ["correlated_finding_ids"]
+        params:
+          correlation_pairs:
+            - primary_ids: ["lsof_suspicious_open", "exec_from_tmp"]
+              secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "suspicious_port_activity"]
+
+      - id: unknown_process_name
+        title: Unknown process image (not in baseline)
+        narrative: "A program is running on the system that is not recognized as a standard or approved process from your baseline. This could indicate the presence of unauthorized software, malware, or a custom tool deployed by an attacker."
+        mitre: []
+        weight: 2  # fires on anything not in the baseline
+        max_contribution: 2
+        engine: unknown_process_name
+        enabled: true
+        evidence_fields: ["pid","name","path"]
+        params:
+          process_whitelist_ref: "baseline.process_whitelist"
+
+      - id: lsof_suspicious_open
+        title: Suspicious open file (tmp/private/tmp/deleted)
+        narrative: "A running program has an active connection (open file handle) to a file that has been deleted from disk or is located in a temporary directory. This often indicates that malware has staged or executed transient files, which are then deleted to avoid detection."
+        mitre: ["T1105","T1106"]
+        weight: 5
+        engine: lsof_suspicious_open
+        enabled: true
+        evidence_fields: ["pid","comm","fd","type","node","path","cmdline"]
+        params:
+          any_path_contains: ["/tmp/", "/private/tmp/", "/var/folders/", "(deleted)"]
+
+      - id: exec_from_tmp
+        title: Executable from temporary path
+        narrative: "A program or script is running directly from a temporary directory, which is highly unusual for legitimate applications. This is a common tactic for malware to execute itself from a non-standard and often less-monitored location."
+        mitre: []
+        weight: 5
+        engine: exec_from_tmp
+        enabled: true
+        evidence_fields: ["pid","name","path"]
+        params:
+          temp_like_paths: ["/tmp/", "/private/tmp/", "/var/folders/", "/Users/[^/]+/Downloads/"]
+
+      - id: bash_history_suspicious
+        title: "Suspicious commands in Bash history"
+        narrative: "Commands that are often associated with malicious activities (e.g., downloading tools, deleting logs, privilege escalation attempts) were found in the user's Bash command history. This suggests a user, or an attacker using a user's account, has performed suspicious actions on the system."
+        mitre: ["T1059.004", "T1070.003"]
+        weight: 5
+        engine: bash_history_grep
+        enabled: true
+        evidence_fields: ["User", "Command"]
+        params:
+          suspicious_keywords:
+            - "wget"
+            - "curl"
+            - "nc "
+            - "chmod +x"
+            - "rm -rf"
+            - "shred"
+            - "python -c"
+            - "perl -e"
+            - "php -r"
+            - "cat /etc/shadow"
+            - "sudo su"
+            - "sshpass"
+            - "msfvenom"
+            - "/dev/tcp/"

@@ -1,0 +1,113 @@
+# DeepProbe — self-contained docker-compose
+# Starts two services on an isolated internal network:
+#   ollama    — local LLM inference server (no data leaves your machine)
+#   deepprobe — the Streamlit forensics UI
+#
+# Usage:
+#   docker compose up --build          # first run (downloads Ollama image + builds DeepProbe)
+#   docker compose up                  # subsequent runs
+#   docker compose down                # stop everything
+#   docker compose down -v             # stop and delete the model cache volume
+
+services:
+
+  # ─────────────────────────────────────────────
+  # Ollama — local LLM server
+  # ─────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: deepprobe-ollama
+    networks:
+      - deepprobe-net
+    volumes:
+      - ollama_models:/root/.ollama   # persists downloaded models across restarts
+    ports:
+      - "127.0.0.1:11434:11434"       # localhost only — not exposed on the network
+    environment:
+      - OLLAMA_KEEP_ALIVE=24h         # keep model loaded in RAM between requests
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list > /dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 12          # up to 2 minutes for first start
+      start_period: 15s
+    restart: unless-stopped
+
+    # ── GPU support (optional) ──────────────────
+    # Mac: Docker cannot use the Apple GPU, so Ollama runs on CPU inside Docker. That is
+    # fine for the default 3B model. For faster answers, run Ollama natively on the Mac
+    # (ollama serve) and set OLLAMA_HOST=http://host.docker.internal:11434 below.
+    #
+    # Linux with NVIDIA GPU — uncomment the block below:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+  # ─────────────────────────────────────────────
+  # One-shot: download the default model so "Explain with AI" works on the first click
+  # ─────────────────────────────────────────────
+  ollama-pull:
+    image: ollama/ollama:latest
+    container_name: deepprobe-ollama-pull
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - deepprobe-net
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+    entrypoint: ["ollama", "pull", "llama3.2:3b"]
+    restart: "no"
+
+  # ─────────────────────────────────────────────
+  # DeepProbe — Streamlit forensics UI
+  # ─────────────────────────────────────────────
+  deepprobe:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: deepprobe-app
+    depends_on:
+      ollama:
+        condition: service_healthy   # wait until Ollama is fully up
+    networks:
+      - deepprobe-net
+    ports:
+      - "127.0.0.1:8501:8501"        # localhost only
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # lets the container reach an Ollama installed on this computer
+    volumes:
+      - ./memory:/app/memory         # place memory dumps here on your host
+      - ./out:/app/out               # analysis results saved here on your host
+      - ./iocs:/app/iocs:ro          # optional local IP blocklists (offline enrichment)
+      - ./rules:/app/rules           # YARA rules for extracted code (Settings can add files here)
+      - ./attack:/app/attack         # ATT&CK technique map + your attack/custom_map.yaml
+      - vol_symbols:/home/deepprobe/.cache/volatility3   # Windows symbols, downloaded once per kernel
+    environment:
+      # Ollama in Docker runs on the CPU on a Mac. For GPU (Metal) speed, run Ollama natively and start with
+      #   OLLAMA_HOST=http://host.docker.internal:11434 docker compose up
+      - OLLAMA_HOST=${OLLAMA_HOST:-http://ollama:11434}
+      - OLLAMA_READ_TIMEOUT=600          # seconds to wait between streamed chunks
+      - DEFAULT_MODEL=llama3.2:3b        # pulled automatically on first Ask AI click
+      - DEEPPROBE_JOBS=2                 # plugins run in parallel; each vol process needs ~1-2 GB RAM
+    restart: unless-stopped
+
+# ─────────────────────────────────────────────
+# Shared network — services talk to each other
+# but are isolated from the outside
+# ─────────────────────────────────────────────
+networks:
+  deepprobe-net:
+    driver: bridge
+
+# ─────────────────────────────────────────────
+# Named volume — model files survive container restarts
+# Remove with: docker compose down -v
+# ─────────────────────────────────────────────
+volumes:
+  ollama_models:
+  vol_symbols:

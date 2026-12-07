@@ -1,0 +1,15 @@
+DeepProbe
+Copyright (c) the DeepProbe contributors.
+Distributed under the Volatility Software License (VSL), Version 1.0. See LICENSE.
+
+This product is built on the Volatility 3 Framework
+(https://github.com/volatilityfoundation/volatility3), developed by the Volatility Foundation.
+DeepProbe is not affiliated with or endorsed by the Volatility Foundation.
+
+This product includes data derived from MITRE ATT&CK(R)
+(attack/software_techniques.json, and data downloaded at run time by
+deepprobe/attack_map.py and tools/update_attack_map.py).
+(c) 2015-2026 The MITRE Corporation. This work is reproduced and distributed with the
+permission of The MITRE Corporation, under the ATT&CK Terms of Use:
+https://attack.mitre.org/resources/legal-and-branding/terms-of-use/
+ATT&CK(R) is a registered trademark of The MITRE Corporation.

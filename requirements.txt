@@ -1,0 +1,20 @@
+# DeepProbe runtime dependencies
+# Volatility 3 is pinned: DeepProbe's parsers and plugin names are tested against this exact
+# release (see deepprobe/__init__.py VOLATILITY_VERSION and tests/test_volatility_contract.py).
+volatility3==2.28.2
+pefile>=2023.2.7
+capstone>=5.0.1
+pycryptodome>=3.20
+yara-python>=4.5
+
+streamlit==1.36.0
+PyYAML==6.0.1
+pandas==2.2.2
+numpy==1.26.4
+# pyarrow is pulled in by streamlit; releases from 2026 need NumPy 2, so pin one that matches numpy 1.26.
+pyarrow==16.1.0
+plotly==5.22.0
+requests==2.32.3
+reportlab>=4.0.0
+# "ipaddress" (PyPI backport) removed: it is part of the standard library and the backport
+# can shadow it.  httpx removed: unused.

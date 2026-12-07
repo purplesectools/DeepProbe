@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""
+Stand-in for Volatility 3's ``vol`` used by the test suite.
+
+It serves JSON fixtures in exactly the shape ``vol -r json`` prints, from the
+directory in $FAKEVOL_FIXTURES:
+    <plugin>.json                  e.g. windows.pslist.json
+    <plugin>__<arg-slug>.json      e.g. windows.registry.printkey__Software_Microsoft_..._Run.json
+A missing fixture behaves like a plugin whose requirements are not met.
+Every invocation is appended to $FAKEVOL_FIXTURES/_calls.log.
+"""
+import os
+import random
+import re
+import sys
+import time
+from pathlib import Path
+
+argv = sys.argv[1:]
+fixtures = Path(os.environ["FAKEVOL_FIXTURES"])
+with open(fixtures / "_calls.log", "a", encoding="utf-8") as log:
+    log.write(" ".join(argv) + "\n")
+
+if os.environ.get("FAKEVOL_JITTER"):
+    time.sleep(random.uniform(0, float(os.environ["FAKEVOL_JITTER"])))
+
+if "-r" not in argv or argv[argv.index("-r") + 1] != "json":
+    print("fakevol: DeepProbe must request the json renderer", file=sys.stderr)
+    sys.exit(9)
+
+i, plugin = 0, None
+while i < len(argv):
+    a = argv[i]
+    if a in ("-f", "-r", "-c", "-o", "-p", "-s", "-l", "--cache-path"):
+        i += 2
+        continue
+    if a.startswith("-"):
+        i += 1
+        continue
+    plugin = a
+    break
+rest = argv[i + 1:]
+slug = re.sub(r"[^A-Za-z0-9]+", "_", " ".join(a for a in rest if not a.startswith("--"))).strip("_")
+
+if plugin == "windows.memmap" and "--dump" in rest and "-o" in argv:
+    # Real memmap --dump writes pid.<PID>.dmp into the -o directory.
+    pid = rest[rest.index("--pid") + 1]
+    src = fixtures / f"dump_pid{pid}.bin"
+    if src.exists():
+        (Path(argv[argv.index("-o") + 1]) / f"pid.{pid}.dmp").write_bytes(src.read_bytes())
+
+for name in ([f"{plugin}__{slug}.json"] if slug else []) + [f"{plugin}.json"]:
+    path = fixtures / name
+    if path.exists():
+        sys.stderr.write("WARNING  volatility3.framework: deprecation notice that must not reach the parser\n")
+        sys.stdout.write("\n" + path.read_text(encoding="utf-8"))
+        sys.exit(0)
+
+if plugin == "windows.registry.printkey":
+    # Real printkey exits 0 and prints placeholder "Key" rows when a key is absent.
+    sys.stdout.write("\n[]\n")
+    sys.exit(0)
+
+# Same wording Volatility 3 v2.27 uses when a plugin's requirements are not met.
+sys.stderr.write("Volatility 3 Framework 2.27.0\nUnable to validate the plugin requirements: "
+                 f"['plugins.{plugin}.kernel.layer_name', 'plugins.{plugin}.kernel.symbol_table_name']\n")
+sys.exit(1)

@@ -1,0 +1,11 @@
+# Your own malware families and their techniques, used next to MITRE ATT&CK's list when
+# DeepProbe looks for software with similar techniques.  Edit freely; tools/update_attack_map.py
+# never touches this file.  Technique IDs: https://attack.mitre.org/techniques/enterprise/
+#
+# families:
+#   - name: Example banking trojan
+#     aliases: [Example-Bot]
+#     techniques: [T1055, T1547.001, T1071.001, T1185]
+#     notes: Injects into explorer.exe and browsers; Run key under HKCU.
+#     source: internal IR report 2026-03
+families: []

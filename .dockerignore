@@ -1,0 +1,29 @@
+# Git
+.git
+.gitignore
+
+# macOS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Python
+venv/
+.venv/
+__pycache__/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+
+# Large or host-only folders: memory images and results are mounted at run time
+memory/
+out/
+
+# Screenshots and media not needed in the image
+*.jpeg
+*.jpg
+*.png
+*.gif
+doc/
