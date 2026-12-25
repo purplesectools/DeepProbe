@@ -69,6 +69,9 @@ os_profiles:
       - { name: "windows.registry.amcache" }
       - { name: "windows.shimcachemem" }
       - { name: "windows.filescan" }
+      - { name: "windows.malware.processghosting" }
+      - { name: "windows.malware.skeleton_key_check" }   # domain controllers only
+      - { name: "windows.malware.direct_system_calls" }  # YARA-based; slower
       # Removed: windows.apihooks, windows.clipboard (Volatility 2 only), windows.registry.shimcache
       # (use windows.shimcachemem), windows.statistics (page counts only), windows.pedump (needs
       # --pid/--base), windows.vadwalk/thrdscan/suspended_threads/verinfo (no engine uses them),
@@ -718,7 +721,7 @@ os_profiles:
       - id: etw_patching
         title: ETW or audit-log disablement detected
         narrative: "Event Tracing for Windows (ETW) or Windows Event Log service is being patched, cleared, or disabled. Attackers do this to blind detection tools and remove forensic evidence of their activity. Clearing event logs before or during an attack is a well-known defense evasion technique."
-        mitre: [T1685]
+        mitre: ["T1685", "T1685.001", "T1685.005"]
         weight: 8
         engine: etw_patching
         enabled: true
@@ -754,7 +757,7 @@ os_profiles:
       - id: lolbin_enhanced
         title: Living-off-the-Land binary abuse (targeted patterns)
         narrative: "A signed Windows binary is being used in a way consistent with known attack techniques: certutil as a download tool, mshta loading remote HTML applications, rundll32 running JavaScript, regsvr32 loading remote scriptlets (Squiblydoo), or msiexec installing remote packages. These patterns go far beyond normal administrative use."
-        mitre: [T1218]
+        mitre: ["T1218", "T1105", "T1218.005", "T1218.011", "T1047", "T1218.007", "T1218.010", "T1218.003", "T1218.008", "T1218.009", "T1197", "T1027.010"]
         weight: 8
         engine: lolbin_enhanced
         enabled: true
@@ -911,6 +914,185 @@ os_profiles:
               secondary_ids: ["exec_from_tmp", "suspicious_port_activity", "unknown_process_name", "netscan_beacon_like"]
 
 
+      # ---- Coverage expansion (2.5): behaviour patterns, kernel hooks, BYOVD, YARA ----
+      - id: remote_access_tools
+        title: Remote access tool running (AnyDesk, ScreenConnect, Atera...)
+        narrative: "A remote access product is running. Intruders, ransomware crews in particular, install these to keep hands-on access that looks like normal IT support. Confirm IT installed it; if not, treat it as attacker access."
+        mitre: ["T1219.002"]
+        weight: 5
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "remote_access"
+
+      - id: tunneling_tools
+        title: Tunnel or proxy tool running (ngrok, chisel, plink -R, frp...)
+        narrative: "A tool that tunnels traffic in or out of the network is running. Attackers use these to reach internal systems from outside or to hide command-and-control traffic."
+        mitre: ["T1572", "T1090", "T1090.003"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "tunneling"
+
+      - id: cryptominer_activity
+        title: Cryptocurrency miner running
+        narrative: "A cryptocurrency miner or mining-pool connection string is present. Miners are installed by attackers to use the host's CPU/GPU, and often arrive through a wider compromise."
+        mitre: ["T1496.001"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "cryptominer"
+
+      - id: domain_discovery
+        title: Domain and network discovery commands
+        narrative: "Commands that list domain admins, trusts, users or open ports were run. This is how intruders map a network before moving laterally; administrators run some of them too."
+        mitre: ["T1087.002", "T1069.002", "T1482", "T1046", "T1033"]
+        weight: 4
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "discovery"
+
+      - id: credential_theft_tools
+        title: Credential theft tool or command (Kerberoasting, DCSync, SAM/NTDS export, password stores)
+        narrative: "A tool or command that steals credentials was running: Kerberos ticket theft, domain replication abuse, registry hive or NTDS export, or password-store dumping. Assume the affected credentials are compromised."
+        mitre: ["T1558.003", "T1003.006", "T1003.002", "T1003.003", "T1555", "T1555.003", "T1056.002", "T1555.001", "T1003.008"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "credential_tools"
+
+      - id: defense_impairment
+        title: Security tools disabled or bypassed (Defender, firewall, EDR, audit)
+        narrative: "Commands that switch off or blind security controls were run: Defender settings or service, firewall, EDR processes, audit logging, or safe-mode boot tricks. Attackers do this before running payloads."
+        mitre: ["T1685", "T1686", "T1688", "T1222.001", "T1564.001"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "defense_impairment"
+
+      - id: service_stop_impact
+        title: Backup, database or security services stopped
+        narrative: "Commands that stop databases, backup software or many applications at once were run. Ransomware does this just before encrypting so that files are not locked."
+        mitre: ["T1489"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "service_stop"
+
+      - id: exfiltration_tools
+        title: Data transfer tool running (rclone, MEGA, curl upload...)
+        narrative: "A tool used to copy data to cloud storage or an external server was running. Combined with archives or large outbound connections this indicates data theft."
+        mitre: ["T1567.002", "T1567", "T1048", "T1041"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "exfil_tools"
+
+      - id: lateral_movement_tools
+        title: Remote execution tool (PsExec, Impacket, WinRM, remote services)
+        narrative: "A tool or command that runs programs on other computers was found: PsExec-style services, Impacket, PowerShell remoting or remote service/task creation. Ransomware crews use these to spread; administrators use some of them too."
+        mitre: ["T1569.002", "T1021.002", "T1021.006", "T1021.001", "T1053.005"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "lateral_tools"
+
+      - id: persistence_commands
+        title: Persistence being configured from a command line
+        narrative: "A command line that creates an autostart entry was found: Run key, IFEO debugger, Winlogon value, WMI subscription, service, scheduled task, cron, systemd or launch agent."
+        mitre: ["T1547.001", "T1546.012", "T1547.004", "T1546.003", "T1543.003", "T1053.005", "T1546.010", "T1053.003", "T1543.001"]
+        weight: 6
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "persistence_commands"
+
+      - id: reverse_shell_command
+        title: Reverse shell command line
+        narrative: "A command line that connects a shell to a remote host was found (for example bash /dev/tcp, netcat -e, a Python or PowerShell socket shell). This gives an attacker interactive control."
+        mitre: ["T1059", "T1059.004", "T1059.001"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "reverse_shell"
+
+      - id: webshell_activity
+        title: Web or application server started a shell (web shell)
+        narrative: "A web or application server process started a command shell or a reconnaissance tool. Web servers do not normally do this; it is the typical trace of a web shell."
+        mitre: ["T1505.003"]
+        weight: 12
+        engine: parent_child_patterns
+        enabled: true
+        params:
+          pack: "webshell"
+
+      - id: uac_bypass
+        title: User Account Control bypass
+        narrative: "An auto-elevating Windows program started a shell or script host. These programs are abused to gain administrator rights without a UAC prompt."
+        mitre: ["T1548.002"]
+        weight: 10
+        engine: parent_child_patterns
+        enabled: true
+        params:
+          pack: "uac_bypass"
+
+      - id: process_ghosting
+        title: Process started from a deleted file (ghosting / doppelganging)
+        narrative: "A process is running from an image file that was deleted or never committed to disk. This hides the malware's file from security products; legitimate programs do not do it."
+        mitre: ["T1055"]
+        weight: 12
+        engine: process_ghosting
+        enabled: true
+
+      - id: skeleton_key_patch
+        title: Skeleton Key patch in LSASS (domain controller)
+        narrative: "LSASS on this domain controller has its Kerberos encryption routines patched. With a Skeleton Key an attacker can log on as any user with one master password. Treat the domain as compromised."
+        mitre: ["T1556.001"]
+        weight: 15
+        engine: skeleton_key
+        enabled: true
+
+      - id: vulnerable_driver_loaded
+        title: Known vulnerable driver loaded (BYOVD)
+        narrative: "A driver with a known vulnerability is loaded. Ransomware crews load such drivers to kill security products or run code in the kernel. Some are also used by hardware utilities, so confirm why it is present."
+        mitre: ["T1068"]
+        weight: 10
+        engine: vulnerable_driver
+        enabled: true
+
+      - id: direct_syscalls
+        title: Direct system calls outside ntdll
+        narrative: "Code in a process issues system calls directly instead of through ntdll.dll. Modern loaders and post-exploitation frameworks do this to bypass security-product hooks."
+        mitre: ["T1106"]
+        weight: 8
+        engine: direct_syscalls
+        enabled: true
+
+      - id: shell_with_network
+        title: Command shell with its own network connection
+        narrative: "A command shell (cmd, PowerShell, sh, bash) owns a network connection itself. That is how reverse and bind shells look; normal shells start other programs that talk to the network."
+        mitre: ["T1059"]
+        weight: 10
+        engine: shell_with_network
+        enabled: true
+
+      - id: yara_memory_match
+        title: YARA signature matched in process memory
+        narrative: "A YARA rule from the rules folder matched inside a process's memory. The rule name says which malware family, tool or packer it describes. Signature quality depends on the rule set."
+        mitre: []
+        weight: 10
+        engine: yara_memory_scan
+        enabled: true
+
   linux:
     plugins:
       - { name: "linux.pslist" }
@@ -926,6 +1108,11 @@ os_profiles:
       - { name: "linux.malware.hidden_modules" }
       - { name: "linux.lsmod" }
       - { name: "linux.library_list" }
+      - { name: "linux.malware.check_afinfo" }
+      - { name: "linux.malware.check_idt" }
+      - { name: "linux.malware.tty_check" }
+      - { name: "linux.malware.keyboard_notifiers" }
+      - { name: "linux.malware.check_creds" }
 
     detections:
       - id: suspicious_network_malicious_ip
@@ -1031,7 +1218,7 @@ os_profiles:
       - id: linux_unsigned_module
         title: Suspicious/unsigned kernel module
         narrative: "An unsigned or unexpected program component (kernel module) is loaded directly into the Linux kernel. Kernel modules run with the highest privileges, and unsigned or unknown modules are a strong indicator of a malicious rootkit or backdoor designed to deeply compromise the system."
-        mitre: ["T1014"]
+        mitre: ["T1014", "T1547.006"]
         weight: 10
         engine: linux_unsigned_module
         enabled: true
@@ -1117,6 +1304,181 @@ os_profiles:
             - primary_ids: ["linux_hidden_process", "linux_ldpreload", "linux_unsigned_module"]
               secondary_ids: ["suspicious_connection", "suspicious_network_enrichment", "suspicious_port_activity"]
 
+      - id: envars_secrets
+        title: Secrets in environment variables
+        narrative: "An environment variable whose name suggests a password, token or key was found in a process. Secrets in environment variables are readable by anyone who can read the process."
+        mitre: ["T1552"]
+        weight: 3
+        engine: envars_secrets
+        enabled: true
+
+      # ---- Coverage expansion (2.5): behaviour patterns, kernel hooks, BYOVD, YARA ----
+      - id: tunneling_tools
+        title: Tunnel or proxy tool running (ngrok, chisel, plink -R, frp...)
+        narrative: "A tool that tunnels traffic in or out of the network is running. Attackers use these to reach internal systems from outside or to hide command-and-control traffic."
+        mitre: ["T1572", "T1090", "T1090.003"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "tunneling"
+
+      - id: cryptominer_activity
+        title: Cryptocurrency miner running
+        narrative: "A cryptocurrency miner or mining-pool connection string is present. Miners are installed by attackers to use the host's CPU/GPU, and often arrive through a wider compromise."
+        mitre: ["T1496.001"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "cryptominer"
+
+      - id: domain_discovery
+        title: Domain and network discovery commands
+        narrative: "Commands that list domain admins, trusts, users or open ports were run. This is how intruders map a network before moving laterally; administrators run some of them too."
+        mitre: ["T1087.002", "T1069.002", "T1482", "T1046", "T1033"]
+        weight: 4
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "discovery"
+
+      - id: credential_theft_tools
+        title: Credential theft tool or command (Kerberoasting, DCSync, SAM/NTDS export, password stores)
+        narrative: "A tool or command that steals credentials was running: Kerberos ticket theft, domain replication abuse, registry hive or NTDS export, or password-store dumping. Assume the affected credentials are compromised."
+        mitre: ["T1003.008", "T1555.001", "T1555", "T1555.003"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "credential_tools"
+
+      - id: defense_impairment
+        title: Security tools disabled or bypassed (Defender, firewall, EDR, audit)
+        narrative: "Commands that switch off or blind security controls were run: Defender settings or service, firewall, EDR processes, audit logging, or safe-mode boot tricks. Attackers do this before running payloads."
+        mitre: ["T1685"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "defense_impairment"
+
+      - id: service_stop_impact
+        title: Backup, database or security services stopped
+        narrative: "Commands that stop databases, backup software or many applications at once were run. Ransomware does this just before encrypting so that files are not locked."
+        mitre: ["T1489"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "service_stop"
+
+      - id: exfiltration_tools
+        title: Data transfer tool running (rclone, MEGA, curl upload...)
+        narrative: "A tool used to copy data to cloud storage or an external server was running. Combined with archives or large outbound connections this indicates data theft."
+        mitre: ["T1567.002", "T1567", "T1048", "T1041"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "exfil_tools"
+
+      - id: persistence_commands
+        title: Persistence being configured from a command line
+        narrative: "A command line that creates an autostart entry was found: Run key, IFEO debugger, Winlogon value, WMI subscription, service, scheduled task, cron, systemd or launch agent."
+        mitre: ["T1053.003", "T1543.002", "T1037.004", "T1574.006"]
+        weight: 6
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "persistence_commands"
+
+      - id: reverse_shell_command
+        title: Reverse shell command line
+        narrative: "A command line that connects a shell to a remote host was found (for example bash /dev/tcp, netcat -e, a Python or PowerShell socket shell). This gives an attacker interactive control."
+        mitre: ["T1059", "T1059.004", "T1059.001"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "reverse_shell"
+
+      - id: webshell_activity
+        title: Web or application server started a shell (web shell)
+        narrative: "A web or application server process started a command shell or a reconnaissance tool. Web servers do not normally do this; it is the typical trace of a web shell."
+        mitre: ["T1505.003"]
+        weight: 12
+        engine: parent_child_patterns
+        enabled: true
+        params:
+          pack: "webshell"
+
+      - id: service_spawned_shell
+        title: Network service started a shell
+        narrative: "A network-facing service (web, database, mail or file server) started a shell or script interpreter: typical of exploitation or a web shell."
+        mitre: ["T1059.004"]
+        weight: 10
+        engine: parent_child_patterns
+        enabled: true
+        params:
+          pack: "unix_shell_from_service"
+
+      - id: unix_code_injection
+        title: Injected or anonymous executable memory
+        narrative: "A process has memory that is both writable and executable, or executable without a file behind it. This is how injected code and in-memory implants look; JIT engines can also cause it."
+        mitre: ["T1055"]
+        weight: 8
+        engine: unix_malfind
+        enabled: true
+
+      - id: linux_kernel_hooks
+        title: Kernel handlers hooked (network, interrupt or TTY)
+        narrative: "Kernel handlers point outside the kernel and every loaded module. Rootkits hook these to hide connections, capture keystrokes or provide hidden access."
+        mitre: ["T1014"]
+        weight: 12
+        engine: linux_kernel_hooks
+        enabled: true
+
+      - id: linux_keyboard_notifier
+        title: Keyboard notifier registered by unknown or extra code (keylogger)
+        narrative: "Code receives every keystroke through the kernel keyboard notifier chain. Unknown code here is a kernel keylogger."
+        mitre: ["T1056.001"]
+        weight: 10
+        engine: linux_keyboard_notifier
+        enabled: true
+
+      - id: linux_shared_creds
+        title: Process shares root credentials with init (rootkit privilege escalation)
+        narrative: "A user process uses the same kernel credential structure as init or kernel threads. Rootkits grant root this way; normal processes get their own copy."
+        mitre: ["T1014"]
+        weight: 12
+        engine: linux_shared_creds
+        enabled: true
+
+      - id: linux_fileless_exec
+        title: Fileless execution (memfd or deleted file)
+        narrative: "A program runs from a memory-only file or from a deleted file in a temporary folder. Implants and cryptominers use this to leave nothing on disk."
+        mitre: ["T1620"]
+        weight: 10
+        engine: linux_fileless_exec
+        enabled: true
+
+      - id: shell_with_network
+        title: Command shell with its own network connection
+        narrative: "A command shell (cmd, PowerShell, sh, bash) owns a network connection itself. That is how reverse and bind shells look; normal shells start other programs that talk to the network."
+        mitre: ["T1059.004"]
+        weight: 10
+        engine: shell_with_network
+        enabled: true
+
+      - id: yara_memory_match
+        title: YARA signature matched in process memory
+        narrative: "A YARA rule from the rules folder matched inside a process's memory. The rule name says which malware family, tool or packer it describes. Signature quality depends on the rule set."
+        mitre: []
+        weight: 10
+        engine: yara_memory_scan
+        enabled: true
+
   macos:
     plugins:
       - { name: "mac.pslist" }
@@ -1127,6 +1489,9 @@ os_profiles:
       - { name: "mac.lsof" }
       - { name: "mac.mount" }
       - { name: "mac.dmesg" }
+      - { name: "mac.check_syscall" }
+      - { name: "mac.check_sysctl" }
+      - { name: "mac.check_trap_table" }
       # Removed: mac.sessions, mac.volumes (not in Volatility 3)
 
     detections:
@@ -1270,3 +1635,128 @@ os_profiles:
             - "sshpass"
             - "msfvenom"
             - "/dev/tcp/"
+
+      # ---- Coverage expansion (2.5): behaviour patterns, kernel hooks, BYOVD, YARA ----
+      - id: remote_access_tools
+        title: Remote access tool running (AnyDesk, ScreenConnect, Atera...)
+        narrative: "A remote access product is running. Intruders, ransomware crews in particular, install these to keep hands-on access that looks like normal IT support. Confirm IT installed it; if not, treat it as attacker access."
+        mitre: ["T1219.002"]
+        weight: 5
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "remote_access"
+
+      - id: tunneling_tools
+        title: Tunnel or proxy tool running (ngrok, chisel, plink -R, frp...)
+        narrative: "A tool that tunnels traffic in or out of the network is running. Attackers use these to reach internal systems from outside or to hide command-and-control traffic."
+        mitre: ["T1572", "T1090", "T1090.003"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "tunneling"
+
+      - id: cryptominer_activity
+        title: Cryptocurrency miner running
+        narrative: "A cryptocurrency miner or mining-pool connection string is present. Miners are installed by attackers to use the host's CPU/GPU, and often arrive through a wider compromise."
+        mitre: ["T1496.001"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "cryptominer"
+
+      - id: domain_discovery
+        title: Domain and network discovery commands
+        narrative: "Commands that list domain admins, trusts, users or open ports were run. This is how intruders map a network before moving laterally; administrators run some of them too."
+        mitre: ["T1087.002", "T1069.002", "T1482", "T1046", "T1033"]
+        weight: 4
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "discovery"
+
+      - id: credential_theft_tools
+        title: Credential theft tool or command (Kerberoasting, DCSync, SAM/NTDS export, password stores)
+        narrative: "A tool or command that steals credentials was running: Kerberos ticket theft, domain replication abuse, registry hive or NTDS export, or password-store dumping. Assume the affected credentials are compromised."
+        mitre: ["T1003.008", "T1555.001", "T1555", "T1555.003"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "credential_tools"
+
+      - id: defense_impairment
+        title: Security tools disabled or bypassed (Defender, firewall, EDR, audit)
+        narrative: "Commands that switch off or blind security controls were run: Defender settings or service, firewall, EDR processes, audit logging, or safe-mode boot tricks. Attackers do this before running payloads."
+        mitre: ["T1685"]
+        weight: 10
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "defense_impairment"
+
+      - id: exfiltration_tools
+        title: Data transfer tool running (rclone, MEGA, curl upload...)
+        narrative: "A tool used to copy data to cloud storage or an external server was running. Combined with archives or large outbound connections this indicates data theft."
+        mitre: ["T1567.002", "T1567", "T1048", "T1041"]
+        weight: 8
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "exfil_tools"
+
+      - id: persistence_commands
+        title: Persistence being configured from a command line
+        narrative: "A command line that creates an autostart entry was found: Run key, IFEO debugger, Winlogon value, WMI subscription, service, scheduled task, cron, systemd or launch agent."
+        mitre: ["T1543.001"]
+        weight: 6
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "persistence_commands"
+
+      - id: reverse_shell_command
+        title: Reverse shell command line
+        narrative: "A command line that connects a shell to a remote host was found (for example bash /dev/tcp, netcat -e, a Python or PowerShell socket shell). This gives an attacker interactive control."
+        mitre: ["T1059", "T1059.004", "T1059.001"]
+        weight: 12
+        engine: process_patterns
+        enabled: true
+        params:
+          pack: "reverse_shell"
+
+      - id: service_spawned_shell
+        title: Network service started a shell
+        narrative: "A network-facing service (web, database, mail or file server) started a shell or script interpreter: typical of exploitation or a web shell."
+        mitre: ["T1059.004"]
+        weight: 10
+        engine: parent_child_patterns
+        enabled: true
+        params:
+          pack: "unix_shell_from_service"
+
+      - id: unix_code_injection
+        title: Injected or anonymous executable memory
+        narrative: "A process has memory that is both writable and executable, or executable without a file behind it. This is how injected code and in-memory implants look; JIT engines can also cause it."
+        mitre: ["T1055"]
+        weight: 8
+        engine: unix_malfind
+        enabled: true
+
+      - id: mac_kernel_hooks
+        title: macOS kernel handlers hooked
+        narrative: "System call, trap or sysctl handlers point outside the kernel and every loaded kernel extension: a kernel rootkit."
+        mitre: ["T1014"]
+        weight: 12
+        engine: mac_kernel_hooks
+        enabled: true
+
+      - id: shell_with_network
+        title: Command shell with its own network connection
+        narrative: "A command shell (cmd, PowerShell, sh, bash) owns a network connection itself. That is how reverse and bind shells look; normal shells start other programs that talk to the network."
+        mitre: ["T1059.004"]
+        weight: 10
+        engine: shell_with_network
+        enabled: true

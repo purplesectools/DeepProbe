@@ -1,0 +1,119 @@
+# MITRE ATT&CK techniques whose traces can be in a memory image, and what memory shows.
+#
+# tools/coverage_report.py joins this list with detections.yaml and writes doc/coverage.md:
+# a technique is "covered" on an OS when an enabled rule for that OS maps to it (or to one of
+# its sub-techniques), "gap" otherwise.  "memory: "partial"" means memory shows the technique only
+# in some cases (for example, a command line that is still in memory).  Techniques that leave no
+# trace in RAM are listed under not_in_memory so the boundary is explicit.
+#
+# os: w = Windows, l = Linux, m = macOS
+
+techniques:
+  # --- Execution ------------------------------------------------------------------------
+  - {id: T1059, os: wlm, memory: "yes", shows: "Shell/interpreter processes, their command lines and parents"}
+  - {id: T1059.001, os: w, memory: "yes", shows: "powershell.exe command line, encoded commands, script blocks in memory"}
+  - {id: T1059.003, os: w, memory: "yes", shows: "cmd.exe command lines and console history"}
+  - {id: T1059.004, os: lm, memory: "yes", shows: "Shell processes, bash history in memory, shells owning sockets"}
+  - {id: T1047, os: w, memory: "yes", shows: "Processes started by WmiPrvSE.exe, wmic command lines"}
+  - {id: T1053.005, os: w, memory: "partial", shows: "Scheduled-task registry data and schtasks command lines"}
+  - {id: T1053.003, os: l, memory: "partial", shows: "crontab commands in bash history, cron files held open"}
+  - {id: T1106, os: w, memory: "yes", shows: "Direct system-call stubs outside ntdll"}
+  - {id: T1204.002, os: w, memory: "partial", shows: "User-started program from a download/temp folder"}
+  - {id: T1569.002, os: w, memory: "yes", shows: "PsExec-style services and remote service creation"}
+  - {id: T1021.006, os: w, memory: "partial", shows: "winrs / PowerShell remoting command lines"}
+  - {id: T1197, os: w, memory: "partial", shows: "bitsadmin /transfer command lines"}
+
+  # --- Persistence ----------------------------------------------------------------------
+  - {id: T1547.001, os: w, memory: "yes", shows: "Run keys in registry hives in memory; reg add command lines"}
+  - {id: T1547.004, os: w, memory: "partial", shows: "Winlogon Userinit/Shell values; command lines that set them"}
+  - {id: T1547.006, os: l, memory: "yes", shows: "Loaded kernel modules, hidden or unsigned modules"}
+  - {id: T1543.003, os: w, memory: "yes", shows: "Service records (svcscan) and service creation commands"}
+  - {id: T1543.001, os: m, memory: "partial", shows: "launchctl commands for launch agents"}
+  - {id: T1037.004, os: l, memory: "partial", shows: "rc.local / init.d edits in command lines"}
+  - {id: T1543.002, os: l, memory: "partial", shows: "systemctl commands, unit files held open"}
+  - {id: T1546.003, os: w, memory: "partial", shows: "WMI subscription commands, scrcons.exe"}
+  - {id: T1546.012, os: w, memory: "partial", shows: "IFEO Debugger values and commands"}
+  - {id: T1546.010, os: w, memory: "partial", shows: "AppInit_DLLs values and commands"}
+  - {id: T1574.006, os: l, memory: "yes", shows: "LD_PRELOAD in process environment"}
+  - {id: T1574.001, os: w, memory: "partial", shows: "DLL loaded from an unusual folder by a signed program (side-loading)"}
+  - {id: T1505.003, os: wl, memory: "yes", shows: "Web server process parent of a shell"}
+
+  # --- Privilege escalation ---------------------------------------------------------------
+  - {id: T1055, os: wlm, memory: "yes", shows: "Injected code: private executable memory, PE/ELF headers, threads starting there"}
+  - {id: T1055.012, os: w, memory: "yes", shows: "Process image in memory differs from the file (hollowing)"}
+  - {id: T1134, os: w, memory: "yes", shows: "Explicitly enabled SeDebug/SeImpersonate privileges, token use"}
+  - {id: T1068, os: w, memory: "partial", shows: "Known vulnerable drivers loaded (BYOVD)"}
+  - {id: T1548.002, os: w, memory: "yes", shows: "Auto-elevating binary parent of a shell"}
+
+  # --- Defense evasion --------------------------------------------------------------------
+  - {id: T1014, os: wlm, memory: "yes", shows: "Hidden processes/modules, SSDT/IDT/syscall/callback hooks"}
+  - {id: T1027, os: w, memory: "partial", shows: "High-entropy or packed regions, encoded command lines"}
+  - {id: T1036, os: w, memory: "yes", shows: "System process names in wrong folders, PEB vs file mismatch"}
+  - {id: T1685.005, os: w, memory: "partial", shows: "wevtutil cl / Clear-EventLog command lines"}
+  - {id: T1112, os: w, memory: "partial", shows: "Registry changes visible in hives in memory"}
+  - {id: T1218, os: w, memory: "yes", shows: "LOLBin proxy execution command lines (mshta, regsvr32, rundll32...)"}
+  - {id: T1620, os: wl, memory: "yes", shows: "PE/ELF images in memory with no file, memfd execution"}
+  - {id: T1685, os: wlm, memory: "yes", shows: "AMSI/ETW patches, Defender/EDR/audit disabled by command"}
+  - {id: T1686, os: w, memory: "partial", shows: "Firewall disabled by command"}
+  - {id: T1688, os: w, memory: "partial", shows: "bcdedit safeboot commands"}
+  - {id: T1222.001, os: w, memory: "partial", shows: "icacls grant Everyone commands"}
+  - {id: T1564.001, os: w, memory: "partial", shows: "attrib +h commands"}
+
+  # --- Credential access -------------------------------------------------------------------
+  - {id: T1003.001, os: w, memory: "yes", shows: "Handles to LSASS, dump tools, lsass .dmp files"}
+  - {id: T1003.002, os: w, memory: "partial", shows: "reg save HKLM\\SAM commands"}
+  - {id: T1003.003, os: w, memory: "partial", shows: "ntdsutil / NTDS.dit copy commands"}
+  - {id: T1003.006, os: w, memory: "partial", shows: "DCSync tooling in command lines"}
+  - {id: T1003.008, os: l, memory: "partial", shows: "/etc/shadow read commands"}
+  - {id: T1552, os: wl, memory: "yes", shows: "Secrets in environment variables, strings"}
+  - {id: T1555, os: wm, memory: "partial", shows: "Password-store theft tools, keychain dump commands"}
+  - {id: T1556.001, os: w, memory: "yes", shows: "Skeleton Key patch in LSASS (domain controllers)"}
+  - {id: T1558.003, os: w, memory: "partial", shows: "Kerberoasting tools in command lines"}
+  - {id: T1056.001, os: wl, memory: "yes", shows: "Kernel keyboard notifiers / TTY hooks (Linux); YARA for Windows keyloggers"}
+
+  # --- Discovery -----------------------------------------------------------------------------
+  - {id: T1087.002, os: w, memory: "partial", shows: "AdFind, net user /domain, BloodHound"}
+  - {id: T1069.002, os: w, memory: "partial", shows: "net group \"domain admins\""}
+  - {id: T1482, os: w, memory: "partial", shows: "nltest /domain_trusts"}
+  - {id: T1046, os: w, memory: "partial", shows: "Network scanner processes"}
+  - {id: T1033, os: w, memory: "partial", shows: "whoami /all"}
+
+  # --- Lateral movement --------------------------------------------------------------------
+  - {id: T1021, os: w, memory: "yes", shows: "Connections to SMB/RDP/WinRM ports from non-system processes"}
+  - {id: T1021.002, os: w, memory: "partial", shows: "Impacket / PsExec style tooling"}
+  - {id: T1550, os: w, memory: "partial", shows: "Logon sessions with unusual tokens (rule disabled by default)"}
+
+  # --- Collection / exfiltration ------------------------------------------------------------
+  - {id: T1560.001, os: w, memory: "yes", shows: "7-Zip/WinRAR/rar command lines and archives being written"}
+  - {id: T1074.001, os: w, memory: "partial", shows: "Staging archives on disk (file objects)"}
+  - {id: T1041, os: w, memory: "yes", shows: "Many outbound connections from one non-browser process"}
+  - {id: T1048, os: wlm, memory: "partial", shows: "curl/wget upload commands"}
+  - {id: T1567.002, os: wlm, memory: "yes", shows: "rclone / MEGA processes"}
+
+  # --- Command and control ------------------------------------------------------------------
+  - {id: T1071, os: wlm, memory: "yes", shows: "Connections, beacon-like patterns, IPs/URLs inside injected code"}
+  - {id: T1090, os: wl, memory: "yes", shows: "Proxy/port-forward tools"}
+  - {id: T1090.003, os: wl, memory: "yes", shows: "Tor client processes"}
+  - {id: T1105, os: w, memory: "yes", shows: "certutil/bitsadmin/curl download command lines"}
+  - {id: T1219.002, os: wm, memory: "yes", shows: "Remote access software running"}
+  - {id: T1572, os: wlm, memory: "yes", shows: "ngrok, chisel, plink -R, frp"}
+  - {id: T1095, os: wl, memory: "partial", shows: "Raw/ICMP sockets (not detected separately)"}
+
+  # --- Impact --------------------------------------------------------------------------------
+  - {id: T1486, os: w, memory: "yes", shows: "Ransom notes, decryptor processes, encrypted-file extensions"}
+  - {id: T1490, os: w, memory: "yes", shows: "vssadmin/wbadmin/bcdedit recovery destruction commands"}
+  - {id: T1489, os: wl, memory: "yes", shows: "net stop / taskkill on databases and backups"}
+  - {id: T1496.001, os: wlm, memory: "yes", shows: "Miner processes, stratum URLs"}
+  - {id: T1485, os: w, memory: "partial", shows: "Wiper command lines (cipher /w); wipers best found with YARA"}
+
+# Recorded so the report is explicit about what memory analysis cannot see.
+not_in_memory:
+  - {id: T1566, why: "Phishing happens in email/web before execution; memory may show the opened attachment only"}
+  - {id: T1190, why: "The exploit request is in web/proxy logs; memory shows the result (web shell, shell)"}
+  - {id: T1110, why: "Brute force leaves authentication logs, not memory artefacts"}
+  - {id: T1078, why: "Valid accounts look legitimate in memory; logon logs are needed"}
+  - {id: T1595, why: "Reconnaissance of the victim happens outside the host"}
+  - {id: T1583, why: "Attacker infrastructure is not on the host"}
+  - {id: T1199, why: "Trusted relationship abuse is seen in identity and network logs"}
+  - {id: T1070.004, why: "Deleted files are gone; only open handles or cached data may remain"}
+  - {id: T1542.003, why: "Bootkits live in disk boot sectors (mbrscan needs a disk image)"}

@@ -2,9 +2,10 @@ FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
-# Build tools for yara-python / capstone wheels on platforms without prebuilt wheels.
+# Build tools for yara-python / capstone wheels on platforms without prebuilt wheels;
+# libsnappy for AVML-compressed Linux images.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential \
+    && apt-get install -y --no-install-recommends build-essential libsnappy1v5 \
     && rm -rf /var/lib/apt/lists/*
 
 # Volatility 3 is installed from PyPI at the exact version DeepProbe is tested against

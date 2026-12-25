@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.5.0
+
+Coverage and correctness audit. Detection rules: Windows 65 -> 84, Linux 14 -> 33, macOS 9 -> 22.
+
+- **Attacker tooling (all OSes):** remote-access tools, tunnels and Tor (found in the real WannaCry
+  image), cryptominers, domain discovery, credential theft (Kerberoasting, DCSync, SAM/NTDS export,
+  password stores), security tools disabled, backup/database services stopped, exfiltration tools,
+  persistence commands, reverse shells, lateral-movement tools (PsExec, Impacket, WinRM).
+  Each record carries its own ATT&CK technique, so a finding maps only to what matched.
+- **Parent/child:** web shells (web server -> shell), UAC bypass, network service -> shell.
+- **New Volatility plugins:** process ghosting, Skeleton Key, direct system calls (Windows);
+  afinfo/IDT/TTY hooks, keyboard notifiers, shared credentials, malfind (Linux); syscall/trap/sysctl
+  hooks, malfind (macOS). Vulnerable-driver (BYOVD) list, shells owning sockets, fileless execution.
+- **YARA:** one-click YARA Forge download; optional scan of all process memory
+  (`--yara-scan-memory`, Settings toggle).
+- **Image formats:** the format is checked before a scan; unsupported files (hiberfil.sys, E01, AFF4,
+  Hyper-V state, minidumps, ELF programs) fail with the conversion command; archives can be unpacked
+  from New scan; VMware metadata files are hidden from the picker; libsnappy added for AVML.
+- **Correctness:** Help no longer claims hiberfil.sys support; opt-in rules (strings, YARA scan) show
+  "skipped: not requested" instead of "ran, 0 evidence"; LOLBin and event-log findings map to the exact
+  sub-technique; Linux secrets in environment variables.
+- **Coverage report:** `attack/memory_coverage.yaml` + `tools/coverage_report.py` -> `doc/coverage.md`;
+  CI fails if it is stale.
+- 70 new tests (160 total), including a benign look-alike for every new detection.
+
 ## 2.4.1
 
 - README rewritten for 2.4: every UI page and option, CLI flags, environment variables, outputs,

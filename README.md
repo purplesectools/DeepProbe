@@ -3,7 +3,8 @@
 ### Memory forensics for SOC teams: from a raw memory image to a verdict you can act on
 
 DeepProbe runs [Volatility 3](https://github.com/volatilityfoundation/volatility3) for you, checks the
-results against 88 detection rules, links related findings, extracts injected code, and explains
+results against 139 detection rules (Windows 84, Linux 33, macOS 22), links related findings, extracts
+injected code, scans it with YARA, and explains
 everything in plain language. Each conclusion points back to the plugin rows it came from.
 
 It is built for SOC and IR analysts who are not memory-forensics specialists. It works just as well
@@ -11,7 +12,7 @@ as a fast first pass for experienced DFIR people.
 
 ![Case verdict](./doc/screenshots/verdict.png)
 
-**Contents:** [What you get](#what-you-get) · [Quick start](#quick-start) · [The UI, page by page](#the-ui-page-by-page) ·
+**Contents:** [What you get](#what-you-get) · [What it detects](#what-deepprobe-detects-mapped-to-mitre-attck) · [Quick start](#quick-start) · [The UI, page by page](#the-ui-page-by-page) ·
 [Every option](#every-option) · [Outputs](#outputs) · [How DeepProbe decides](#how-deepprobe-decides) ·
 [Configuration](#configuration) · [Limitations](#limitations) · [Development](#development) · [License](#license)
 
@@ -24,6 +25,8 @@ as a fast first pass for experienced DFIR people.
 | **A verdict with a next step** | Critical / High / Medium / Low / Inconclusive, the reasons for it, and what to do now |
 | **Three evidence tiers** | Every finding is *Confirmed attack behaviour*, *Suspicious - review* or *Context only* |
 | **"What this scan could not see"** | Coverage per layer, so "no finding" never hides "never ran" |
+| **Attacker tooling** | Remote-access tools, tunnels and Tor, miners, PsExec/Impacket, rclone/MEGA, Kerberoasting, DCSync, web shells, reverse shells, UAC bypass, vulnerable drivers (BYOVD), Skeleton Key, process ghosting |
+| **Known malware families** | YARA on extracted code, and optionally on all process memory; one click downloads the YARA Forge rule set (about 5,000 rules), then it refreshes itself weekly |
 | **Injected code, extracted** | Injected regions are cut out of process memory, hashed (SHA-256, imphash), PE-parsed and YARA-scanned |
 | **Network indicators in memory** | IPs and URLs found inside a suspicious region, with online reputation (on by default) |
 | **Linked findings** | Findings joined by process, parent-child, shared file or shared payload, with a case graph and an evidence model |
@@ -32,9 +35,191 @@ as a fast first pass for experienced DFIR people.
 | **Grounded AI explanations** | A local LLM (Ollama) explains a finding using only its evidence. Unsupported sentences are removed |
 | **Reports and sharing** | PDF, HTML, IOCs (CSV), findings (JSONL), and a case bundle (.zip) holding everything the UI shows |
 
+[doc/coverage.md](./doc/coverage.md) lists every ATT&CK technique memory can show and which rule covers it on each
+OS (Windows 88%, Linux 96%, macOS 100% of the catalogue), with the remaining gaps and what memory cannot see.
+
 Validated on real images, including Cridex (exp1). DeepProbe found the injected PE in `explorer.exe` and
 `reader_sl.exe` (same imphash), the C2 addresses in their memory, and the Run key. See
 [doc/benchmark-cridex.md](./doc/benchmark-cridex.md).
+
+---
+
+## What DeepProbe detects (mapped to MITRE ATT&CK)
+
+<!-- coverage:start -->
+
+Each row is a technique whose traces can be in RAM. **Yes** = an enabled rule looks for it on that OS; **Gap** = memory can show it but no rule does yet; **–** = not applicable to that OS. Rule names and details per technique: [doc/coverage.md](./doc/coverage.md).
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Techniques covered | 61 of 69 | 23 of 24 | 13 of 13 |
+
+<details><summary><b>Execution</b> (11 of 13 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1059 Command and Scripting Interpreter | Shell/interpreter processes, their command lines and parents | Yes | Yes | Yes |
+| T1059.001 Command and Scripting Interpreter: PowerShell | powershell.exe command line, encoded commands, script blocks in memory | Yes | – | – |
+| T1059.003 Command and Scripting Interpreter: Windows Command Shell | cmd.exe command lines and console history | Yes | – | – |
+| T1059.004 Command and Scripting Interpreter: Unix Shell | Shell processes, bash history in memory, shells owning sockets | – | Yes | Yes |
+| T1047 Windows Management Instrumentation | Processes started by WmiPrvSE.exe, wmic command lines | Yes | – | – |
+| T1053.005 Scheduled Task/Job: Scheduled Task | Scheduled-task registry data and schtasks command lines | Yes | – | – |
+| T1053.003 Scheduled Task/Job: Cron | crontab commands in bash history, cron files held open | – | Yes | – |
+| T1106 Native API | Direct system-call stubs outside ntdll | Yes | – | – |
+| T1204.002 User Execution: Malicious File | User-started program from a download/temp folder | Gap | – | – |
+| T1569.002 System Services: Service Execution | PsExec-style services and remote service creation | Yes | – | – |
+| T1197 BITS Jobs | bitsadmin /transfer command lines | Yes | – | – |
+| T1574.006 Hijack Execution Flow: Dynamic Linker Hijacking | LD_PRELOAD in process environment | – | Yes | – |
+| T1574.001 Hijack Execution Flow: DLL | DLL loaded from an unusual folder by a signed program (side-loading) | Gap | – | – |
+
+</details>
+
+<details><summary><b>Lateral Movement</b> (3 of 4 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1021.006 Remote Services: Windows Remote Management | winrs / PowerShell remoting command lines | Yes | – | – |
+| T1021 Remote Services | Connections to SMB/RDP/WinRM ports from non-system processes | Yes | – | – |
+| T1021.002 Remote Services: SMB/Windows Admin Shares | Impacket / PsExec style tooling | Yes | – | – |
+| T1550 Use Alternate Authentication Material | Logon sessions with unusual tokens (rule disabled by default) | Gap | – | – |
+
+</details>
+
+<details><summary><b>Persistence</b> (12 of 13 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1547.001 Boot or Logon Autostart Execution: Registry Run Keys / Startup Folder | Run keys in registry hives in memory; reg add command lines | Yes | – | – |
+| T1547.004 Boot or Logon Autostart Execution: Winlogon Helper DLL | Winlogon Userinit/Shell values; command lines that set them | Yes | – | – |
+| T1547.006 Boot or Logon Autostart Execution: Kernel Modules and Extensions | Loaded kernel modules, hidden or unsigned modules | – | Yes | – |
+| T1543.003 Create or Modify System Process: Windows Service | Service records (svcscan) and service creation commands | Yes | – | – |
+| T1543.001 Create or Modify System Process: Launch Agent | launchctl commands for launch agents | – | – | Yes |
+| T1037.004 Boot or Logon Initialization Scripts: RC Scripts | rc.local / init.d edits in command lines | – | Yes | – |
+| T1543.002 Create or Modify System Process: Systemd Service | systemctl commands, unit files held open | – | Yes | – |
+| T1546.003 Event Triggered Execution: Windows Management Instrumentation Event Subscription | WMI subscription commands, scrcons.exe | Yes | – | – |
+| T1546.012 Event Triggered Execution: Image File Execution Options Injection | IFEO Debugger values and commands | Yes | – | – |
+| T1546.010 Event Triggered Execution: AppInit DLLs | AppInit_DLLs values and commands | Yes | – | – |
+| T1505.003 Server Software Component: Web Shell | Web server process parent of a shell | Yes | Yes | – |
+| T1112 Modify Registry | Registry changes visible in hives in memory | Gap | – | – |
+| T1556.001 Modify Authentication Process: Domain Controller Authentication | Skeleton Key patch in LSASS (domain controllers) | Yes | – | – |
+
+</details>
+
+<details><summary><b>Privilege Escalation</b> (5 of 5 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1055 Process Injection | Injected code: private executable memory, PE/ELF headers, threads starting there | Yes | Yes | Yes |
+| T1055.012 Process Injection: Process Hollowing | Process image in memory differs from the file (hollowing) | Yes | – | – |
+| T1134 Access Token Manipulation | Explicitly enabled SeDebug/SeImpersonate privileges, token use | Yes | – | – |
+| T1068 Exploitation for Privilege Escalation | Known vulnerable drivers loaded (BYOVD) | Yes | – | – |
+| T1548.002 Abuse Elevation Control Mechanism: Bypass User Account Control | Auto-elevating binary parent of a shell | Yes | – | – |
+
+</details>
+
+<details><summary><b>Stealth</b> (6 of 6 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1014 Rootkit | Hidden processes/modules, SSDT/IDT/syscall/callback hooks | Yes | Yes | Yes |
+| T1027 Obfuscated Files or Information | High-entropy or packed regions, encoded command lines | Yes | – | – |
+| T1036 Masquerading | System process names in wrong folders, PEB vs file mismatch | Yes | – | – |
+| T1218 System Binary Proxy Execution | LOLBin proxy execution command lines (mshta, regsvr32, rundll32...) | Yes | – | – |
+| T1620 Reflective Code Loading | PE/ELF images in memory with no file, memfd execution | Gap | Yes | – |
+| T1564.001 Hide Artifacts: Hidden Files and Directories | attrib +h commands | Yes | – | – |
+
+</details>
+
+<details><summary><b>Defense Impairment</b> (5 of 5 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1685.005 Disable or Modify Tools: Clear Windows Event Logs | wevtutil cl / Clear-EventLog command lines | Yes | – | – |
+| T1685 Disable or Modify Tools | AMSI/ETW patches, Defender/EDR/audit disabled by command | Yes | Yes | Yes |
+| T1686 Disable or Modify System Firewall | Firewall disabled by command | Yes | – | – |
+| T1688 Safe Mode Boot | bcdedit safeboot commands | Yes | – | – |
+| T1222.001 File and Directory Permissions Modification: Windows Permissions | icacls grant Everyone commands | Yes | – | – |
+
+</details>
+
+<details><summary><b>Credential Access</b> (9 of 9 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1003.001 OS Credential Dumping: LSASS Memory | Handles to LSASS, dump tools, lsass .dmp files | Yes | – | – |
+| T1003.002 OS Credential Dumping: Security Account Manager | reg save HKLM\SAM commands | Yes | – | – |
+| T1003.003 OS Credential Dumping: NTDS | ntdsutil / NTDS.dit copy commands | Yes | – | – |
+| T1003.006 OS Credential Dumping: DCSync | DCSync tooling in command lines | Yes | – | – |
+| T1003.008 OS Credential Dumping: /etc/passwd and /etc/shadow | /etc/shadow read commands | – | Yes | – |
+| T1552 Unsecured Credentials | Secrets in environment variables, strings | Yes | Yes | – |
+| T1555 Credentials from Password Stores | Password-store theft tools, keychain dump commands | Yes | – | Yes |
+| T1558.003 Steal or Forge Kerberos Tickets: Kerberoasting | Kerberoasting tools in command lines | Yes | – | – |
+| T1056.001 Input Capture: Keylogging | Kernel keyboard notifiers / TTY hooks (Linux); YARA for Windows keyloggers | Gap | Yes | – |
+
+</details>
+
+<details><summary><b>Discovery</b> (5 of 5 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1087.002 Account Discovery: Domain Account | AdFind, net user /domain, BloodHound | Yes | – | – |
+| T1069.002 Permission Groups Discovery: Domain Groups | net group "domain admins" | Yes | – | – |
+| T1482 Domain Trust Discovery | nltest /domain_trusts | Yes | – | – |
+| T1046 Network Service Discovery | Network scanner processes | Yes | – | – |
+| T1033 System Owner/User Discovery | whoami /all | Yes | – | – |
+
+</details>
+
+<details><summary><b>Collection</b> (2 of 2 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1560.001 Archive Collected Data: Archive via Utility | 7-Zip/WinRAR/rar command lines and archives being written | Yes | – | – |
+| T1074.001 Data Staged: Local Data Staging | Staging archives on disk (file objects) | Yes | – | – |
+
+</details>
+
+<details><summary><b>Exfiltration</b> (3 of 3 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1041 Exfiltration Over C2 Channel | Many outbound connections from one non-browser process | Yes | – | – |
+| T1048 Exfiltration Over Alternative Protocol | curl/wget upload commands | Yes | Yes | Yes |
+| T1567.002 Exfiltration Over Web Service: Exfiltration to Cloud Storage | rclone / MEGA processes | Yes | Yes | Yes |
+
+</details>
+
+<details><summary><b>Command and Control</b> (6 of 7 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1071 Application Layer Protocol | Connections, beacon-like patterns, IPs/URLs inside injected code | Yes | Yes | Yes |
+| T1090 Proxy | Proxy/port-forward tools | Yes | Yes | – |
+| T1090.003 Proxy: Multi-hop Proxy | Tor client processes | Yes | Yes | – |
+| T1105 Ingress Tool Transfer | certutil/bitsadmin/curl download command lines | Yes | – | – |
+| T1219.002 Remote Access Tools: Remote Desktop Software | Remote access software running | Yes | – | Yes |
+| T1572 Protocol Tunneling | ngrok, chisel, plink -R, frp | Yes | Yes | Yes |
+| T1095 Non-Application Layer Protocol | Raw/ICMP sockets (not detected separately) | Gap | Gap | – |
+
+</details>
+
+<details><summary><b>Impact</b> (4 of 5 techniques detected)</summary>
+
+| Technique | What DeepProbe sees in memory | Win | Linux | macOS |
+|---|---|---|---|---|
+| T1486 Data Encrypted for Impact | Ransom notes, decryptor processes, encrypted-file extensions | Yes | – | – |
+| T1490 Inhibit System Recovery | vssadmin/wbadmin/bcdedit recovery destruction commands | Yes | – | – |
+| T1489 Service Stop | net stop / taskkill on databases and backups | Yes | Yes | – |
+| T1496.001 Resource Hijacking: Compute Hijacking | Miner processes, stratum URLs | Yes | Yes | Yes |
+| T1485 Data Destruction | Wiper command lines (cipher /w); wipers best found with YARA | Gap | – | – |
+
+</details>
+
+Not visible in memory at all (needs logs or disk): T1566 Phishing, T1190 Exploit Public-Facing Application, T1110 Brute Force, T1078 Valid Accounts, T1595 Active Scanning, T1583 Acquire Infrastructure, T1199 Trusted Relationship, T1070.004 Indicator Removal: File Deletion, T1542.003 Pre-OS Boot: Bootkit.
+
+Malware *families* are named by YARA rules (Settings: YARA Forge, refreshed weekly) and by comparing observed techniques with MITRE's software list; behaviour rules above catch unknown malware.
+
+<!-- coverage:end -->
 
 ---
 
@@ -52,6 +237,13 @@ docker compose up --build
 ```
 
 Open **http://localhost:8501**, pick the image, give the case a name and click **Analyse memory image**.
+
+**Image formats.** Raw/padded dumps (DumpIt, WinPmem, osxpmem raw), LiME and AVML (Linux), Windows
+full/kernel crash dumps, VMware `.vmem` (+ `.vmss`/`.vmsn`), VirtualBox/QEMU/Xen ELF core dumps and QEMU saved
+state. `.zip`, `.gz`, `.tar(.gz)`, `.bz2` and `.xz` archives can be unpacked from New scan. DeepProbe checks
+the format before scanning and says how to convert what Volatility 3 cannot read: `hiberfil.sys`
+(Hibr2Bin), E01 (ewfexport), AFF4 (aff4imager), Hyper-V saved state (vm2dmp), process minidumps (capture full
+memory instead).
 
 Compose starts three services:
 - `ollama`, the local AI;
@@ -139,7 +331,8 @@ Click **change in Settings** to adjust any of them.
 
 | Field / option | What it does |
 |---|---|
-| **Memory image** | Pick an image from `memory/`, or type its file name |
+| **Memory image** | Pick an image from `memory/`, or type its file name. The format is shown under it; formats Volatility cannot read are blocked with the conversion command |
+| **Archives in the memory folder** | `.zip`, `.gz`, `.tar(.gz)`, `.bz2`, `.xz` files with an **Unpack** button |
 | **Case name** | Results go to `out/<case name>/` |
 | **Check IP reputation online** | Looks up IP addresses found in memory (on by default; see [Privacy](#privacy)) |
 | **Extract injected code** | Dumps suspicious processes once and analyses the injected regions (on by default) |
@@ -223,8 +416,8 @@ Lists every case in `out/` with verdict, image, OS, finding counts and analysis 
 | Section | Options |
 |---|---|
 | **AI** | Ollama status and address; model to use (installed models listed, with a **Download** button for recommended ones); optional Gemini API key for cloud AI |
-| **IP reputation** | Online by default (on/off); optional AbuseIPDB API key |
-| **Code extraction and YARA** | Extraction on/off; how many processes to dump (1–10, default 3); YARA rules loaded from `rules/`; upload `.yar` / `.yara` files |
+| **IP reputation** | Online by default (on/off); optional AbuseIPDB API key; optional abuse.ch Auth-Key (free, needed for ThreatFox) |
+| **Code extraction and YARA** | Extraction on/off; how many processes to dump (1–10, default 3); **Download YARA Forge core rules**; **YARA scan all process memory** (off by default; slower); upload `.yar` / `.yara` files |
 | **MITRE ATT&CK data** | Version and last refresh; **Refresh ATT&CK data now** |
 
 Settings apply to new scans in this browser session. Set defaults for every session with the
@@ -264,6 +457,8 @@ it with `docker compose exec deepprobe python runner.py …`.
 | `--no-payload-analysis` | off | Do not dump and analyse suspicious processes |
 | `--payload-max-pids N` | 3 | Processes to dump for payload analysis |
 | `--keep-dumps` | off | Keep full process dumps (otherwise only the extracted regions are kept) |
+| `--yara-scan-memory` | off | Scan all process memory with every rule in `rules/` (windows.vadyarascan / linux.vmayarascan) |
+| `--yara-rules DIR` | `rules/` | Folder of `.yar` / `.yara` files for the memory scan |
 | `--vol-arg=ARG` | none | Pass an argument to `vol`, for example `--vol-arg=-s --vol-arg=/symbols` |
 | `--detections FILE` | `detections.yaml` | Use another rule file |
 | `--baseline FILE` | `baseline.yaml` | Use another baseline |
@@ -276,6 +471,8 @@ it with `docker compose exec deepprobe python runner.py …`.
 |---|---|
 | `python -m deepprobe.rereport out/<case>` | Re-create `report.pdf` and `report.html` from an existing case without re-scanning |
 | `python tools/update_attack_map.py` | Refresh `attack/software_techniques.json` from MITRE ATT&CK now |
+| `python tools/fetch_yara_rules.py [core\|extended\|full]` | Download a YARA Forge rule package into `rules/` |
+| `python tools/coverage_report.py` | Regenerate `doc/coverage.md` from `detections.yaml` and `attack/memory_coverage.yaml` |
 
 ### Environment variables
 
@@ -289,14 +486,17 @@ Set these in `.env` (Compose) or your shell.
 | `OLLAMA_NUM_PREDICT` | 400 | Maximum length of an AI answer (tokens) |
 | `OLLAMA_NUM_CTX` | 4096 | Context window sent to Ollama |
 | `OLLAMA_KEEP_ALIVE_REQ` | 30m | How long Ollama keeps the model loaded |
+| `ABUSECH_AUTH_KEY` | unset | Free abuse.ch key (auth.abuse.ch); enables the ThreatFox feed |
 | `DEEPPROBE_OFFLINE` | unset | `1` turns online IP reputation off by default |
 | `DEEPPROBE_NO_ATTACK_UPDATE` | unset | `1` stops the daily background ATT&CK refresh (air-gapped sites) |
 | `DEEPPROBE_JOBS` | 3 | Parallel plugins for scans started from the UI |
 | `DEEPPROBE_RUN_TIMEOUT` | 7200 | Maximum seconds for a whole scan started from the UI |
+| `DEEPPROBE_YARA_SCAN_MEMORY` | unset | `1` turns the all-memory YARA scan on by default |
+| `DEEPPROBE_NO_YARA_UPDATE` | unset | `1` stops the weekly refresh of downloaded YARA Forge rules |
 
 ### Air-gapped use
 
-1. Set `DEEPPROBE_OFFLINE=1` and `DEEPPROBE_NO_ATTACK_UPDATE=1`.
+1. Set `DEEPPROBE_OFFLINE=1` and `DEEPPROBE_NO_ATTACK_UPDATE=1` (this also stops the YARA refresh).
 2. Put IP blocklists in `iocs/`.
 3. Pre-populate the Volatility symbol cache, or mount a symbols folder and pass
    `--vol-arg=-s --vol-arg=/symbols`.
@@ -382,7 +582,8 @@ weight once. Links add a fraction of the weight of what they join. Score bands a
 |---|---|
 | `detections.yaml` | Rules per OS: `id`, `title`, `narrative`, `engine`, `weight`, `max_contribution`, `mitre`, `enabled`, `params`. Unknown engines stop the run with an error |
 | `baseline.yaml` | Expected state of your estate: trusted processes and paths, allowed ports (`allow_ports`) and the clients allowed to use them (`allowed_port_clients`), known network ranges |
-| `rules/` | YARA rules (`.yar`, `.yara`) used to scan extracted code. See [rules/README.md](./rules/README.md) for sources |
+| `rules/` | YARA rules (`.yar`, `.yara`) used to scan extracted code, and all process memory when enabled. See [rules/README.md](./rules/README.md) |
+| `attack/memory_coverage.yaml` | ATT&CK techniques visible in memory; source of `doc/coverage.md` |
 | `iocs/` | Local IP blocklists for offline enrichment |
 | `attack/software_techniques.json` | Malware-to-technique data from MITRE ATT&CK, refreshed in the background once a day |
 | `attack/custom_map.yaml` | Your own malware families and techniques, merged with the MITRE data |
@@ -414,13 +615,21 @@ Review the learned file, then merge it into `baseline.yaml`. Findings a baseline
 - **Online IP reputation sends only IP addresses**, to abuse.ch feeds and ipinfo.io, and to AbuseIPDB
   if you add a key. At most 40 lookups per scan. Turn it off with `--offline`, `DEEPPROBE_OFFLINE=1`
   or the Settings toggle.
-- **The ATT&CK refresh** downloads public data from MITRE's GitHub.
+- **The ATT&CK refresh** downloads public data from MITRE's GitHub. **YARA Forge** rules are fetched from GitHub
+  when you press Download, then re-fetched weekly at scan start; nothing is downloaded until you choose to.
 
 ---
 
 ## Limitations
 
-- Windows has the deepest coverage (65 rules). Linux (14) and macOS (9) coverage is basic.
+- Windows has the deepest coverage (84 rules); Linux (33) and macOS (22) cover injection, rootkit hooks,
+  reverse shells, miners, persistence and credential theft. See [doc/coverage.md](./doc/coverage.md) for the
+  per-technique list and the remaining gaps (for example Windows keyloggers and DLL side-loading, which
+  need YARA or disk evidence).
+- No memory tool finds "all malware": unknown malware is found by its behaviour (injection, hooks,
+  tooling, persistence), known families by YARA. Results depend on which rules are in `rules/`.
+- Windows XP/2003 images have no network plugin in Volatility 3; DeepProbe falls back to addresses found
+  inside suspicious memory.
 - Results depend on Volatility. If a plugin fails or the symbols are missing, the case page says so
   under "What this scan could not see".
 - Shimcache and Amcache times are file times, not run times. The timeline labels them that way.

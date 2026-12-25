@@ -363,6 +363,8 @@ def run_analysis_and_show_progress(case_name, memory_file_path, ip_enrichment_ap
         cmd.append("--offline")
     elif ip_enrichment_api_key:
         cmd += ["--api-key", ip_enrichment_api_key]
+    if st.session_state.get("opt_yara_memory", False):
+        cmd.append("--yara-scan-memory")
     if not st.session_state.get("opt_payload", True):
         cmd.append("--no-payload-analysis")
     else:
@@ -370,9 +372,12 @@ def run_analysis_and_show_progress(case_name, memory_file_path, ip_enrichment_ap
 
 
     st.session_state.analysis_logs = []
+    env = dict(os.environ)
+    if st.session_state.get("abusech_key"):
+        env["ABUSECH_AUTH_KEY"] = st.session_state.abusech_key     # via environment, not the command line
     process = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding='utf-8', errors='replace', bufsize=1
+        text=True, encoding='utf-8', errors='replace', bufsize=1, env=env
     )
 
     TOTAL_STEPS = 40   # replaced by the runner's "[i] Planned N plugin jobs" line
@@ -2388,8 +2393,10 @@ def main():
 def _settings_defaults():
     ss = st.session_state
     ss.setdefault("opt_online", not bool(os.environ.get("DEEPPROBE_OFFLINE")))
+    ss.setdefault("abusech_key", os.environ.get("ABUSECH_AUTH_KEY", ""))
     ss.setdefault("opt_payload", True)
     ss.setdefault("opt_payload_max", 3)
+    ss.setdefault("opt_yara_memory", os.environ.get("DEEPPROBE_YARA_SCAN_MEMORY", "") == "1")
 
 
 @st.cache_data(ttl=15, show_spinner=False)
@@ -2424,7 +2431,8 @@ def _nav():
         att = f"ATT&CK {update_status().get('attack_version') or 'local copy'}"
     except Exception:
         att = "ATT&CK local copy"
-    chips = [(ai, ok and model in models), (rep, True), (pay, True), (f"YARA rules: {yara_n}", yara_n > 0), (att, True)]
+    yara_txt = f"YARA rules: {yara_n} file(s)" + (" · memory scan on" if st.session_state.get("opt_yara_memory") else "")
+    chips = [(ai, ok and model in models), (rep, True), (pay, True), (yara_txt, yara_n > 0), (att, True)]
     st.markdown("<div class='dp-status'>" + "".join(
         f"<span class='{'ok' if good else 'warn'}'>{html_escape(t)}</span>" for t, good in chips)
         + "<span class='hint'>change in Settings</span></div>", unsafe_allow_html=True)
@@ -2439,8 +2447,10 @@ def _settings_summary():
              else "off"),
             ("AI explanations", f"{m} via Ollama" + ("" if ok else " (not reachable)")
              + (" · Gemini key set" if st.session_state.gemini_api_key else "")),
-            ("YARA rules", f"{len(list((BASE_DIR / 'rules').glob('*.yar*')))} file(s) in rules/"
-             if (BASE_DIR / "rules").exists() else "none")]
+            ("YARA rules", (f"{len(list((BASE_DIR / 'rules').glob('*.yar*')))} file(s) in rules/"
+                            if (BASE_DIR / "rules").exists() else "none")
+             + ("; scanning all process memory" if st.session_state.get("opt_yara_memory") else
+                "; extracted code only"))]
     st.markdown("<table class='dp-kv'>" + "".join(f"<tr><td>{k}</td><td>{html_escape(v)}</td></tr>" for k, v in rows)
                 + "</table>", unsafe_allow_html=True)
     if st.button("Open Settings", key="home_settings"):
@@ -2530,6 +2540,9 @@ def render_settings_page():
                                                 value=st.session_state.opt_online)
         st.session_state.ip_enrichment_api_key = st.text_input(
             "AbuseIPDB API key (optional)", value=st.session_state.ip_enrichment_api_key, type="password")
+        st.session_state.abusech_key = st.text_input(
+            "abuse.ch Auth-Key (optional, free: auth.abuse.ch)", value=st.session_state.abusech_key, type="password",
+            help="Needed for the ThreatFox feed since June 2025. Without it, Feodo Tracker and SSLBL are still used.")
         n_ioc = sum(1 for f in (BASE_DIR / "iocs").glob("*") if f.is_file() and f.suffix != ".md") \
             if (BASE_DIR / "iocs").exists() else 0
         st.caption(f"Only IP addresses are sent (abuse.ch feeds, ipinfo.io, AbuseIPDB with a key). Local IOC lists "
@@ -2544,6 +2557,29 @@ def render_settings_page():
         rules = sorted(rules_dir.glob("*.yar*")) if rules_dir.exists() else []
         st.markdown(f"YARA rules in `rules/`: **{len(rules)}**" + (": " + ", ".join(r.name for r in rules[:8])
                                                                     if rules else ""))
+        st.caption("Rules are used on extracted injected code always, and on all process memory when the "
+                   "option below is on.")
+        try:
+            from deepprobe.yara_rules import installed
+            for pk in installed(rules_dir):
+                st.caption(f"YARA Forge {pk['package']}: updated {pk['updated']}. Refreshed automatically "
+                           "once a week at the start of a scan (unless offline).")
+        except Exception:
+            pass
+        if st.button("Download / update YARA Forge core rules (about 5,000 curated rules)"):
+            with st.spinner("Downloading YARA Forge core…"):
+                try:
+                    from deepprobe.yara_rules import fetch
+                    res = fetch(rules_dir, "core")
+                    st.success(f"{res['rules']} rules saved to rules/{Path(res['file']).name} ({res['check']}).")
+                except Exception as e:
+                    st.error(f"Download failed: {e}. Offline? Run tools/fetch_yara_rules.py on a connected "
+                             "machine and copy the file into rules/.")
+        st.session_state.opt_yara_memory = st.toggle(
+            "YARA scan all process memory (finds known malware families; slower)",
+            value=st.session_state.opt_yara_memory,
+            help="Runs windows.vadyarascan / linux.vmayarascan with every rule in rules/. Adds minutes to "
+                 "large images. Off by default.")
         up = st.file_uploader("Add YARA rule files", type=["yar", "yara"], accept_multiple_files=True)
         if up:
             try:
@@ -2580,12 +2616,15 @@ def render_help_page():
         st.markdown(
             "- **Windows:** run Magnet DumpIt or WinPmem as administrator; save to USB or a network share.\n"
             "- **Linux:** AVML (`sudo avml memory.lime`) or LiME.\n"
-            "- **Virtual machines:** suspend/snapshot and use the memory file (.vmem, .sav, .elf).\n"
+            "- **Virtual machines:** VMware: suspend and copy the .vmem with its .vmss/.vmsn; VirtualBox: "
+            "`VBoxManage debugvm <vm> dumpvmcore --filename mem.elf`; QEMU/KVM: `virsh dump --memory-only`.\n"
             "- Capture **before** rebooting. Record who captured it, when, and the file hash.")
         st.markdown("<div class='dp-section'>Supported formats</div>", unsafe_allow_html=True)
         st.markdown(f"Put images in **{html_escape(str(MEMORY_FOLDER))}**.\n\n"
                     "- Raw dumps (.raw, .mem, .bin, .img)\n- Crash dumps (.dmp)\n- VM memory (.vmem, VirtualBox .elf)\n"
-                    "- Linux LiME/AVML (.lime)\n- Hibernation files (hiberfil.sys)")
+                    "- Linux LiME/AVML (.lime)\n- QEMU saved state, Xen core dumps\n\n"
+                    "**Convert first:** hiberfil.sys (Hibr2Bin), E01 (ewfexport), AFF4 (aff4imager --export), "
+                    "Hyper-V saved state (vm2dmp). Archives (.zip .gz .tar .bz2 .xz) are unpacked from New scan.")
     with b2:
         st.markdown("<div class='dp-section'>Reading the results</div>", unsafe_allow_html=True)
         st.markdown(
@@ -2726,9 +2765,10 @@ def render_home_page(status_text_global, progress_bar_global):
         st.markdown("<h1 style='color: #2ecc71;'>New scan</h1>", unsafe_allow_html=True)
         st.write("Pick a memory image and press **Analyse**. You get a verdict, the reasons, and what to do next.")
 
-        images = sorted([f for f in MEMORY_FOLDER.glob("*") if f.is_file() and not f.name.startswith(".")
-                         and f.suffix.lower() not in (".zip", ".7z", ".gz", ".rar", ".txt", ".md")],
+        from deepprobe import imageformat
+        images = sorted([f for f in MEMORY_FOLDER.glob("*") if imageformat.is_candidate(f)],
                         key=lambda f: f.stat().st_mtime, reverse=True)
+        archives = sorted([f for f in MEMORY_FOLDER.glob("*") if imageformat.is_archive(f)])
 
         def _size(n):
             return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB"
@@ -2737,10 +2777,36 @@ def render_home_page(status_text_global, progress_bar_global):
             choice = st.selectbox("**Memory image**", images, format_func=lambda f: f"{f.name}   ({_size(f.stat().st_size)})",
                                   help=f"Files in {MEMORY_FOLDER}. Copy an image there and it appears here.")
             memory_file_name = choice.name
+            fmt = imageformat.sniff(choice)
+            if fmt.supported:
+                st.caption(f"Format: **{fmt.label}**" + (" · " + " ".join(fmt.notes) if fmt.notes else "")
+                           + (f" · {fmt.advice}" if fmt.advice else ""))
+            else:
+                st.error(f"**{fmt.label}**: DeepProbe cannot scan this file as it is. {fmt.advice}")
         else:
             st.info(f"No memory images found. Copy one into **{MEMORY_FOLDER}** (raw, .mem, .vmem, .dmp, .lime, "
                     ".elf…) and refresh the page.")
             memory_file_name = st.text_input("**Memory file name**")
+        if archives:
+            with st.expander(f"Archives in the memory folder ({len(archives)}): unpack before scanning"):
+                for a in archives:
+                    af = imageformat.sniff(a)
+                    c1, c2 = st.columns([3, 1])
+                    c1.markdown(f"`{html_escape(a.name)}` ({_size(a.stat().st_size)}) · {html_escape(af.label)}")
+                    if af.archive:
+                        if c2.button("Unpack", key=f"unpack_{a.name}"):
+                            with st.spinner(f"Unpacking {a.name}…"):
+                                try:
+                                    out = imageformat.unpack(a)
+                                    st.success("Unpacked: " + ", ".join(p.name for p in out[:5]))
+                                    st.rerun()
+                                except Exception as e:
+                                    st.error(f"Could not unpack: {e}")
+                    else:
+                        c2.caption(af.advice)
+        image_ok = True
+        if images and memory_file_name:
+            image_ok = imageformat.sniff(MEMORY_FOLDER / memory_file_name).supported
         default_case = re.sub(r"[^A-Za-z0-9_-]+", "_", Path(memory_file_name).stem).strip("_") if memory_file_name else ""
         project_name = st.text_input("**Case name**", value=default_case,
                                      help="Results are saved under out/<case name>/.")
@@ -2759,7 +2825,7 @@ def render_home_page(status_text_global, progress_bar_global):
         ip_enrichment_api_key = st.session_state.ip_enrichment_api_key
         st.caption("Defaults, the AbuseIPDB key, the AI model and YARA rules are in **Settings**.")
         submitted = st.button("Analyse memory image", type="primary", use_container_width=True,
-                              disabled=not (project_name and memory_file_name))
+                              disabled=not (project_name and memory_file_name and image_ok))
 
         cases = []
         for d in sorted(OUTPUT_FOLDER.glob("*/run_summary.json"), key=lambda p: p.stat().st_mtime, reverse=True):
@@ -2790,12 +2856,17 @@ def render_home_page(status_text_global, progress_bar_global):
         _settings_summary()
         st.markdown("<div class='dp-section'>What DeepProbe checks</div>", unsafe_allow_html=True)
         st.markdown(
-            "- **Process memory:** injected programs, suspicious executable memory, threads outside files, "
-            "hollowed and hidden processes\n"
-            "- **Persistence:** Run keys, services, scheduled tasks, Shimcache records in user folders\n"
-            "- **Credentials and defences:** LSASS access and dumps, token privileges, AMSI/ETW tampering\n"
-            "- **Network:** recovered connections, known-bad addresses, addresses inside injected code\n"
-            "- **Kernel:** callbacks, system-call table, hidden drivers\n"
+            "- **Process memory:** injected programs, ghosted/hollowed/hidden processes, direct system calls, "
+            "fileless execution (Linux)\n"
+            "- **Attacker tools:** remote-access tools, tunnels and Tor, miners, PsExec/Impacket, rclone/MEGA, "
+            "Kerberoasting, DCSync, web shells, reverse shells, UAC bypass\n"
+            "- **Ransomware:** notes and encrypted files, shadow-copy deletion, service stopping, security tools "
+            "disabled, vulnerable drivers (BYOVD)\n"
+            "- **Persistence:** Run keys, services, tasks, IFEO, WMI, cron/systemd, launch agents\n"
+            "- **Credentials:** LSASS access and dumps, Skeleton Key, token privileges, secrets in environment\n"
+            "- **Network:** connections, shells with sockets, known-bad addresses, addresses inside injected code\n"
+            "- **Kernel:** callbacks, system-call/IDT/TTY hooks, hidden modules, keyboard notifiers\n"
+            "- **Malware families:** YARA on extracted code (and all process memory if enabled)\n"
             "- **Then:** links between findings, timeline, ATT&CK mapping, extracted code, IOC export, reports")
         st.caption("Memory images go in the memory/ folder. Formats and capture guidance: **Help**.")
 

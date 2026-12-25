@@ -92,19 +92,99 @@ _CONF = {("observed", "confirmed"): "high", ("observed", "suspicious"): "medium"
          ("inferred", "confirmed"): "medium", ("inferred", "suspicious"): "low", ("inferred", "context"): "low"}
 
 
+def _obs(why, confirm=""):
+    return ("observed", why, confirm or "The full command line, the parent process and the file on disk.")
+
+
+_PATTERN = ("A running process, or a command line still in memory, matched a known tool or command for this "
+            "technique (see the evidence's 'indicator'). Only techniques whose patterns matched are mapped.")
+
+for _rid, _techs in {
+    "remote_access_tools": ["T1219.002"], "tunneling_tools": ["T1572", "T1090", "T1090.003"],
+    "cryptominer_activity": ["T1496.001"],
+    "domain_discovery": ["T1087.002", "T1069.002", "T1482", "T1046", "T1033"],
+    "credential_theft_tools": ["T1558.003", "T1003.006", "T1003.002", "T1003.003", "T1555", "T1555.003",
+                               "T1056.002", "T1555.001", "T1003.008"],
+    "lateral_movement_tools": ["T1569.002", "T1021.002", "T1021.006", "T1021.001", "T1053.005"],
+    "defense_impairment": ["T1685", "T1686", "T1688", "T1222.001", "T1564.001"], "service_stop_impact": ["T1489"],
+    "exfiltration_tools": ["T1567.002", "T1567", "T1048", "T1041"],
+    "persistence_commands": ["T1547.001", "T1546.012", "T1547.004", "T1546.003", "T1543.003", "T1053.005",
+                             "T1546.010", "T1053.003", "T1543.001", "T1543.002", "T1037.004", "T1574.006"],
+    "reverse_shell_command": ["T1059", "T1059.004", "T1059.001"],
+}.items():
+    RATIONALE.setdefault(_rid, {}).update({t: _obs(_PATTERN) for t in _techs})
+
+_LOLBIN_WHY = ("A command line of a built-in Windows program used to download, decode or run code was in memory; the "
+               "technique follows from which program and arguments matched (see 'lolbin').")
+RATIONALE.setdefault("lolbin_enhanced", {}).update(
+    {t: _obs(_LOLBIN_WHY) for t in ["T1105", "T1218.005", "T1218.011", "T1047", "T1218.007", "T1218.010",
+                                    "T1218.003", "T1218.008", "T1218.009", "T1197", "T1027.010"]})
+RATIONALE.setdefault("etw_patching", {}).update({
+    "T1685.001": _obs("A command that disables an event log or audit policy was in memory."),
+    "T1685.005": _obs("A command that clears Windows event logs was in memory.")})
+RATIONALE.setdefault("linux_unsigned_module", {}).setdefault(
+    "T1014", ("observed", "A kernel module is hidden from the module list or loaded unsigned and out of tree.",
+              "The module's code and what it hooks."))
+RATIONALE["linux_unsigned_module"].setdefault(
+    "T1547.006", ("inferred", "A hidden or unsigned kernel module is loaded; modules load at boot only if configured "
+                  "to, which memory does not show.", "The module's entry in /etc/modules-load.d or similar."))
+RATIONALE.setdefault("memory_network_indicators", {}).setdefault(
+    "T1071", ("inferred", "Addresses or URLs are present as text in a process that also holds suspicious executable "
+              "memory; text in memory is not a connection.",
+              "A connection to the address in firewall/proxy logs, or the address inside the flagged region."))
+RATIONALE.setdefault("envars_secrets", {}).setdefault(
+    "T1552", ("observed", "A secret-named environment variable holds a value in process memory.", ""))
+
+RATIONALE.update({
+    "webshell_activity": {"T1505.003": _obs("A web or application server process is the parent of a shell or "
+                                            "reconnaissance tool.", "The web shell file and the web request that ran it.")},
+    "uac_bypass": {"T1548.002": _obs("An auto-elevating Windows binary is the parent of a shell or script host.",
+                                     "The registry key the binary read (for example ms-settings or mscfile).")},
+    "service_spawned_shell": {"T1059.004": _obs("A network service is the parent of a Unix shell or interpreter.")},
+    "process_ghosting": {"T1055": ("observed", "The process image's file object is deleted or missing: code runs "
+                                   "without a file on disk. The exact variant (ghosting, doppelganging, "
+                                   "herpaderping) is not determined.", "The NTFS transaction or file history.")},
+    "skeleton_key_patch": {"T1556.001": ("observed", "LSASS's Kerberos RC4 routines are redirected: the Skeleton "
+                                         "Key patch itself.", "")},
+    "vulnerable_driver_loaded": {"T1068": ("inferred", "A driver with a public privilege-escalation vulnerability "
+                                           "is loaded; loading it does not prove it was exploited.",
+                                           "Kernel callbacks removed or security processes killed after it loaded.")},
+    "direct_syscalls": {"T1106": ("observed", "System-call instructions exist in process memory outside ntdll: "
+                                  "the native API is called directly.", "")},
+    "shell_with_network": {"T1059": _obs("A command shell process owns a network socket."),
+                           "T1059.004": _obs("A Unix shell process owns a network socket.")},
+    "unix_code_injection": {"T1055": ("inferred", "Writable and executable or anonymous executable memory is "
+                                      "consistent with injected code but is also made by JIT engines.",
+                                      "An ELF header or shellcode in the region, or threads running from it.")},
+    "linux_kernel_hooks": {"T1014": ("observed", "Kernel handlers point to code outside the kernel and all "
+                                     "loaded modules.", "")},
+    "linux_keyboard_notifier": {"T1056.001": ("observed", "Code is registered to receive every keystroke.",
+                                              "The module or code behind the handler.")},
+    "linux_shared_creds": {"T1014": ("observed", "A user process shares init's credential structure, which only "
+                                     "kernel code can arrange.", "")},
+    "linux_fileless_exec": {"T1620": ("observed", "The program runs from memory-only or deleted files.", "")},
+    "mac_kernel_hooks": {"T1014": ("observed", "Kernel handler tables point outside the kernel and loaded "
+                                   "kexts.", "")},
+})
+
+
 def map_finding(f: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Mapping records for one (non-correlation) finding."""
     out = []
     ev_ids = [e.get("evidence_id") for e in f.get("evidence", []) or [] if isinstance(e, dict) and e.get("evidence_id")]
     for t in attack_ids.techniques_only(f.get("mitre", [])):
-        basis, why, confirm = RATIONALE.get(f["id"], {}).get(
+        tagged = [e.get("evidence_id") for e in f.get("evidence", []) or []
+                  if isinstance(e, dict) and e.get("technique") == t and e.get("evidence_id")]
+        ids = tagged or ev_ids
+        rationale = RATIONALE.get(f["id"], {})
+        basis, why, confirm = rationale.get(t) or rationale.get("*") or RATIONALE.get(f["id"], {}).get(
             t, ("inferred", "The rule's documented technique; no specific rationale is recorded.",
                 "Evidence showing the technique's behaviour directly."))
         out.append({"technique": t, "name": attack_ids.name(t), "level": attack_ids.kind(t),
                     "tactics": [f"{x} {attack_ids.name(x)}" for x in attack_ids.tactics_of(t)],
                     "basis": basis, "rationale": why,
                     "confidence": _CONF.get((basis, f.get("tier", "suspicious")), "low"),
-                    "finding_id": f["id"], "evidence_ids": ev_ids[:50], "evidence_count": len(ev_ids),
+                    "finding_id": f["id"], "evidence_ids": ids[:50], "evidence_count": len(ids),
                     "needed_to_confirm": confirm})
     return out
 

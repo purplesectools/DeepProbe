@@ -124,3 +124,30 @@ def test_inconclusive_when_rules_cannot_run(run_deepprobe):
     assert summary["band"] == "Inconclusive"
     assert summary["rules_evaluated_ratio"] < 0.5
     assert summary["hints"]          # fake vol reports missing kernel.symbol_table_name style errors
+
+
+def test_yara_memory_scan_is_opt_in_and_wired_end_to_end(run_deepprobe, tmp_path):
+    import re
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "fam.yar").write_text('rule Family_Test { strings: $a = "evil" condition: $a }')
+
+    # not requested: skipped with a reason, Volatility YARA plugin never called
+    _, summary, findings, _, fixtures = run_deepprobe(WINDOWS_COMPROMISED, case="noyara")
+    assert summary["rules"]["yara_memory_match"]["status"] == "skipped"
+    assert "not requested" in summary["rules"]["yara_memory_match"]["reason"]
+    assert "vadyarascan" not in (fixtures / "_calls.log").read_text()
+    assert summary["rules"]["strings_sensitive_iocs"]["status"] == "skipped"
+
+    compiled = (tmp_path / "out" / "yara" / "artifacts" / "yara_rules.compiled").resolve()
+    slug = re.sub(r"[^A-Za-z0-9]+", "_", str(compiled)).strip("_")
+    hit = {"Offset": 0x5000, "PID": 3000, "CreateTime": "2026-11-30T09:09:00+00:00", "PPID": 1500,
+           "ImageFileName": "svchost.exe", "SessionId": 1, "Threads": 4, "Rule": "Family_Test", "Component": "$a",
+           "Value": "evil", "__children": []}
+    scenario = {**WINDOWS_COMPROMISED, f"windows.vadyarascan__{slug}": [hit]}
+    _, summary, findings, stdout, fixtures = run_deepprobe(scenario, "--yara-scan-memory", "--yara-rules", str(rules),
+                                                           case="yara")
+    assert "compiled with" in stdout
+    assert "--yara-compiled-file" in (fixtures / "_calls.log").read_text()
+    f = findings["yara_memory_match"]
+    assert f["evidence"][0]["Rule"] == "Family_Test" and f["evidence"][0]["pid"] == "3000"

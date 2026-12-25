@@ -71,6 +71,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="skip dumping and analysing suspicious process memory (memmap --dump)")
     ap.add_argument("--payload-max-pids", type=int, default=3, help="processes to dump for payload analysis")
     ap.add_argument("--keep-dumps", action="store_true", help="keep full process dumps after payload analysis")
+    ap.add_argument("--yara-scan-memory", action="store_true",
+                    default=os.environ.get("DEEPPROBE_YARA_SCAN_MEMORY", "") == "1",
+                    help="scan all process memory with the YARA rules in rules/ (slow on large images)")
+    ap.add_argument("--yara-rules", default=str(BASE_DIR / "rules"), help="folder of .yar/.yara files")
     ap.add_argument("--learn-baseline", default="", metavar="OUT.yaml",
                     help="treat the image as known-clean and write a baseline that suppresses what fired")
     args = ap.parse_args(argv)
@@ -173,8 +177,49 @@ def _dedupe_evidence(fid: str, evidence: List[dict]) -> List[dict]:
     return out
 
 
+def compile_yara_for_vol(rules_dir: Path, out_dir: Path) -> Tuple[str, str]:
+    """
+    Compile every .yar/.yara file in ``rules_dir`` into one file for Volatility's
+    --yara-compiled-file, with the YARA library Volatility itself will load
+    (yara-x when installed, otherwise yara-python).  Returns (path, status).
+    """
+    files = sorted(list(rules_dir.glob("*.yar")) + list(rules_dir.glob("*.yara"))) if rules_dir.exists() else []
+    if not files:
+        return "", f"no YARA rules in {rules_dir}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / "yara_rules.compiled"
+    try:
+        from volatility3.framework.plugins import yarascan
+        use_x = bool(getattr(yarascan, "USE_YARA_X", False))
+    except Exception:
+        use_x = False
+    try:
+        if use_x:
+            import yara_x
+            comp = yara_x.Compiler()
+            for f in files:
+                comp.new_namespace(f.stem)
+                comp.add_source(f.read_text(encoding="utf-8", errors="replace"))
+            with open(target, "wb") as fh:
+                comp.build().serialize_into(fh)
+            return str(target.resolve()), f"{len(files)} rule file(s) compiled with yara-x"
+        import yara
+        yara.compile(filepaths={f.stem: str(f) for f in files}).save(str(target))
+        return str(target.resolve()), f"{len(files)} rule file(s) compiled with yara-python"
+    except ImportError:
+        return "", "no YARA library installed (pip install yara-python)"
+    except Exception as e:
+        return "", f"YARA rules failed to compile: {e}"
+
+
 def make_finding(rule: dict, evidence: List[dict]) -> dict:
-    f = {"id": rule["id"], "title": rule.get("title", rule["id"]), "mitre": _valid_mitre(rule.get("mitre", [])),
+    mitre = _valid_mitre(rule.get("mitre", []))
+    # Engines that know which technique each record shows (behaviour patterns) narrow the
+    # mapping to the techniques actually observed.
+    seen = [e.get("technique") for e in evidence if isinstance(e, dict) and e.get("technique")]
+    if seen:
+        mitre = [t for t in dict.fromkeys(_valid_mitre(seen))]
+    f = {"id": rule["id"], "title": rule.get("title", rule["id"]), "mitre": mitre,
          "weight": int(rule.get("weight", 1)), "evidence": _dedupe_evidence(rule["id"], evidence)}
     if rule.get("max_contribution") is not None:
         f["max_contribution"] = int(rule["max_contribution"])
@@ -206,6 +251,12 @@ def analyse(args: argparse.Namespace) -> Dict[str, Any]:
     if not image.exists():
         print(f"Error: memory image not found: {image}", file=sys.stderr)
         sys.exit(1)
+    from .imageformat import sniff
+    fmt = sniff(image)
+    if not fmt.supported:
+        print(f"Error: {image.name} is a {fmt.label}, which Volatility 3 cannot read. {fmt.advice}", file=sys.stderr)
+        sys.exit(5)
+    print(f"[i] Image format: {fmt.label}" + (f" ({' '.join(fmt.notes)})" if fmt.notes else ""), flush=True)
 
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -228,9 +279,31 @@ def analyse(args: argparse.Namespace) -> Dict[str, Any]:
 
     profile = det.get("os_profiles", {}).get(os_key) or {}
     rules = [r for r in profile.get("detections", []) or [] if r.get("enabled", True)]
+    opt_in_skipped: Dict[str, str] = {}
+    # Keep downloaded YARA Forge packages current (weekly).  Done before compiling so this scan
+    # uses the newest rules; bounded so an unreachable GitHub never delays a scan by more than 60 s.
+    from .yara_rules import refresh_in_background
+    yara_rules_dir = Path(getattr(args, "yara_rules", BASE_DIR / "rules"))
+    refresh_in_background(yara_rules_dir).join(timeout=60)
+    yara_compiled = ""
+    if getattr(args, "yara_scan_memory", False) and any(r.get("engine") == "yara_memory_scan" for r in rules):
+        yara_compiled, ystatus = compile_yara_for_vol(Path(getattr(args, "yara_rules", BASE_DIR / "rules")),
+                                                      outdir / "artifacts")
+        print(f"[i] YARA memory scan: {ystatus}", flush=True)
+        if not yara_compiled:
+            opt_in_skipped["yara_memory_scan"] = ystatus
     for r in rules:
         if args.strings_file and r.get("engine") == "strings_ioc_match":
             r.setdefault("params", {})["_strings_file"] = args.strings_file
+        if yara_compiled and r.get("engine") == "yara_memory_scan":
+            r.setdefault("params", {})["_yara_compiled"] = yara_compiled
+    if not args.strings_file:
+        opt_in_skipped.setdefault("strings_ioc_match", "not requested (needs --strings-file)")
+    if not yara_compiled:
+        opt_in_skipped.setdefault("yara_memory_scan", "not requested (enable 'YARA scan all process memory' "
+                                                      "or --yara-scan-memory)")
+    skipped_rules = [r for r in rules if r.get("engine") in opt_in_skipped]
+    rules = [r for r in rules if r.get("engine") not in opt_in_skipped]
     engine_rules = [r for r in rules if r.get("engine") in REGISTRY]
     enrich_rules = [r for r in rules if r.get("engine") == "network_enrichment"]
     corr_rules = [r for r in rules if r.get("engine") == "correlated_findings"]
@@ -242,6 +315,8 @@ def analyse(args: argparse.Namespace) -> Dict[str, Any]:
     for r in profile.get("detections", []) or []:
         if not r.get("enabled", True):
             engine_status[r["id"]] = {"status": "disabled"}
+    for r in skipped_rules:
+        engine_status[r["id"]] = {"status": "skipped", "reason": opt_in_skipped[r["engine"]]}
 
     pending = list(engine_rules)
     planned: set = set()

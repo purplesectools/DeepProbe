@@ -92,7 +92,7 @@ class Ctx:
 
 def load_all() -> Dict[str, Engine]:
     # Importing the modules registers the engines.
-    from . import network, unix, windows  # noqa: F401
+    from . import extended, network, patterns, unix, windows  # noqa: F401
     return REGISTRY
 
 

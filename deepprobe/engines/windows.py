@@ -547,6 +547,14 @@ _LOLBIN_PATTERNS = [
 ]
 
 
+_LOLBIN_TECHNIQUE = {
+    "certutil_download_decode": "T1105", "mshta_remote": "T1218.005", "rundll32_javascript": "T1218.011",
+    "wmic_remote_node": "T1047", "msiexec_remote_install": "T1218.007", "regsvr32_squiblydoo": "T1218.010",
+    "cmstp_uac_bypass": "T1218.003", "odbcconf_regsvr": "T1218.008", "dotnet_proxy_exec": "T1218.009",
+    "bitsadmin_transfer": "T1197", "powershell_encoded": "T1027.010",
+}
+
+
 @engine("lolbin_enhanced", requires={"windows": ["windows.cmdline"]}, oses=W)
 def lolbin_enhanced(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
     out = []
@@ -555,7 +563,7 @@ def lolbin_enhanced(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
         for rx, lid, note in _LOLBIN_PATTERNS:
             if rx.search(cmd):
                 out.append({"pid": s(r.get("PID")), "name": s(r.get("Process")), "command_line": cmd[:500],
-                            "lolbin": lid, "Notes": note})
+                            "lolbin": lid, "technique": _LOLBIN_TECHNIQUE.get(lid, "T1218"), "Notes": note})
                 break
     return out
 
@@ -594,14 +602,16 @@ def etw_patching(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
     out = []
     for r in ctx.rows("windows.etwpatch"):
         out.append({"pid": s(r.get("PID")), "name": s(r.get("Process")), "dll": s(r.get("DLL")),
-                    "function": s(r.get("Function")), "opcode": s(r.get("Opcode")),
+                    "function": s(r.get("Function")), "opcode": s(r.get("Opcode")), "technique": "T1685",
                     "Notes": "ETW function patched in memory (windows.etwpatch)."})
     for r in ctx.rows("windows.cmdline"):
         cmd = s(r.get("Args"))
         m = _ETW_CMD_RX.search(cmd)
         if m:
+            clear = re.search(r"wevtutil(\.exe)?\s+(cl|clear-log)\b|Clear-EventLog|Remove-EventLog", m.group(0), re.I)
             out.append({"pid": s(r.get("PID")), "name": s(r.get("Process")), "command_line": cmd[:500],
-                        "pattern": m.group(0), "Notes": "Event log / audit / ETW disablement command."})
+                        "pattern": m.group(0), "technique": "T1685.005" if clear else "T1685.001",
+                        "Notes": "Event log / audit / ETW disablement command."})
     return out
 
 
@@ -655,7 +665,8 @@ def ransomware_indicators(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
 _SECRET_NAME = r"(pass(word|wd|phrase)?|pwd|secret|token|api[_ -]?key|credential|private[_ -]?key|\brar\b|\bzip\b|\b7z\b)"
 
 
-@engine("envars_secrets", requires={"windows": ["windows.envars"]}, oses=W)
+@engine("envars_secrets", requires={"windows": ["windows.envars"], "linux": ["linux.envars"]},
+        oses=("windows", "linux"))
 def envars_secrets(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
     """
     Environment variables whose *name* looks like a secret (passwords, tokens,
@@ -665,11 +676,12 @@ def envars_secrets(ctx: Ctx, params: Dict[str, Any]) -> List[dict]:
     rx = safe_regex(params.get("name_regex") or _SECRET_NAME)
     ignore = {s(v).upper() for v in params.get("ignore_variables", [])}
     groups: Dict[tuple, list] = {}
-    for r in ctx.rows("windows.envars"):
-        var, val = s(r.get("Variable")), s(r.get("Value"))
+    for r in ctx.rows("windows.envars", "linux.envars"):
+        var = s(r.get("Variable") or r.get("KEY"))
+        val = s(r.get("Value") if "Value" in r else r.get("VALUE"))
         if not var or var.upper() in ignore or not rx.search(var):
             continue
-        groups.setdefault((var, val), []).append(f"{s(r.get('Process'))}({s(r.get('PID'))})")
+        groups.setdefault((var, val), []).append(f"{s(r.get('Process') or r.get('COMM'))}({s(r.get('PID'))})")
     return [{"Variable": var, "Value": val, "process_count": len(procs), "processes": ", ".join(procs[:12]),
              "Notes": "Secret-looking environment variable; set by a user or script, inherited by child processes."}
             for (var, val), procs in groups.items()]

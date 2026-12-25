@@ -100,6 +100,20 @@ def strings_of(data: bytes) -> List[Tuple[int, str]]:
     return out
 
 
+# Dotted numbers that are not IP addresses: certificate/ASN.1 object identifiers (2.5.29.19 = basic
+# constraints, 1.2.840.* = RSA/PKCS, 1.3.6.1.* = internet OIDs) and version numbers (6.1.1.9).
+_OID_PREFIXES = ("2.5.4.", "2.5.29.", "1.2.840.", "1.3.6.", "1.3.14.", "2.16.840.", "2.23.", "1.0.0.", "0.9.2342.")
+
+
+def _not_an_address(ip: str, text: str, start: int) -> bool:
+    if ip.startswith(_OID_PREFIXES):
+        return True
+    if all(int(o) < 16 for o in ip.split(".")):
+        return True                                   # 6.1.1.9, 2.1.0.2: version strings
+    before = text[start - 1] if start > 0 else ""
+    return before.isdigit() or before == "."          # tail of a longer dotted number (OID/version)
+
+
 def network_indicators(text: str) -> List[Tuple[str, str]]:
     """(type, value) for URLs and public IPv4 addresses (with port when present)."""
     hits = [("url", m.group(0)) for m in URL_RX.finditer(text)]
@@ -110,6 +124,8 @@ def network_indicators(text: str) -> List[Tuple[str, str]]:
         except ValueError:
             continue
         if not is_external_ip(ip) or ip.endswith(".0") or ip.endswith(".255"):
+            continue
+        if _not_an_address(ip, text, m.start()):
             continue
         if port is None and re.search(r"\d+\.\d+\.\d+\.\d+\.\d", text[m.start():m.end() + 2]):
             continue

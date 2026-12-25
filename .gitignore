@@ -41,3 +41,6 @@ env/
 
 # Extracted payloads and dumps are live malware
 *.dmp
+
+# Downloaded YARA Forge packages
+rules/yara-forge-*.yar

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import os
 import re
 import sys
 import time
@@ -23,7 +24,8 @@ from .util import in_cidrs, is_external_ip, s
 _FEED_URLS = {
     "feodo": "https://feodotracker.abuse.ch/downloads/ipblocklist.csv",
     "sslbl": "https://sslbl.abuse.ch/blacklist/sslipblacklist.csv",
-    "threatfox": "https://threatfox.abuse.ch/export/json/recent/",
+    # abuse.ch requires a free Auth-Key for ThreatFox since 30 June 2025 (https://auth.abuse.ch/).
+    "threatfox": "https://threatfox-api.abuse.ch/api/v1/",
 }
 _FEED_SCORES = {"feodo": 10, "sslbl": 8, "threatfox": 8, "local": 10}
 FEED_TTL = 6 * 3600
@@ -56,9 +58,10 @@ def load_ioc_files(paths: Iterable[Path]) -> set:
 
 class Enricher:
     def __init__(self, *, online: bool = False, api_key: str = "", ioc_paths: Iterable[Path] = (),
-                 cache_path: Optional[Path] = None):
+                 cache_path: Optional[Path] = None, abusech_key: str = ""):
         self.online = online
         self.api_key = api_key
+        self.abusech_key = abusech_key or os.environ.get("ABUSECH_AUTH_KEY", "")
         self.cache_path = cache_path
         self.feeds: Dict[str, set] = {"local": load_ioc_files(ioc_paths)}
         if self.feeds["local"]:
@@ -87,21 +90,25 @@ class Enricher:
                                  if line and not line.startswith("#") for m in [_IP_RE.search(line)] if m}
             except Exception as e:
                 print(f"[WARN] OSINT feed {name} unavailable: {e}", file=sys.stderr)
-        try:
-            r = requests.get(_FEED_URLS["threatfox"], timeout=20)
-            r.raise_for_status()
-            data = r.json()
-            items = data.values() if isinstance(data, dict) else data
-            ips = set()
-            for item in items:
-                for entry in (item if isinstance(item, list) else [item]):
-                    m = _IP_RE.search(s(entry.get("ioc_value") or entry.get("ioc")) if isinstance(entry, dict)
-                                      else s(entry))
-                    if m:
+        if not self.abusech_key:
+            print("[i] ThreatFox skipped: it needs a free abuse.ch Auth-Key (https://auth.abuse.ch/); add it in "
+                  "Settings or set ABUSECH_AUTH_KEY. Feodo Tracker and SSLBL were still checked.", flush=True)
+        else:
+            try:
+                r = requests.post(_FEED_URLS["threatfox"], timeout=30, headers={"Auth-Key": self.abusech_key},
+                                  json={"query": "get_iocs", "days": 7})
+                r.raise_for_status()
+                data = r.json()
+                if data.get("query_status") not in ("ok", "no_result"):
+                    raise ValueError(f"ThreatFox answered {data.get('query_status')!r}")
+                ips = set()
+                for entry in data.get("data") or []:
+                    m = _IP_RE.search(s(entry.get("ioc") or entry.get("ioc_value")))
+                    if m and s(entry.get("ioc_type")).startswith("ip"):
                         ips.add(m.group(1))
-            fetched["threatfox"] = ips
-        except Exception as e:
-            print(f"[WARN] OSINT feed threatfox unavailable: {e}", file=sys.stderr)
+                fetched["threatfox"] = ips
+            except Exception as e:
+                print(f"[WARN] OSINT feed threatfox unavailable: {e}", file=sys.stderr)
         self.feeds.update(fetched)
         if fetched and self.cache_path:
             try:

@@ -37,7 +37,7 @@ DECISIONS = {
 
 # Rules whose hit is attacker behaviour on its own.
 CONFIRMED_RULES = {"ransomware_indicators", "lsass_credential_dump", "suspicious_network_malicious_ip",
-                   "injected_code_executing", "memory_known_bad_indicator"}
+                   "injected_code_executing", "memory_known_bad_indicator", "skeleton_key_patch"}
 
 # Plain next steps for a non-specialist, by rule; tier defaults below.
 NEXT_STEPS = {
@@ -79,6 +79,32 @@ NEXT_STEPS = {
     "ssdt_hooks_suspicious": "Ask a specialist: kernel-level hooks can indicate a rootkit but need expert review.",
     "modules_hidden_vs_modscan": "Ask a specialist to check the listed driver.",
     "dumpit_present": "Expected if this tool captured the image; otherwise ask who ran it.",
+    "remote_access_tools": "Ask IT whether this remote access tool is approved here; if not, block it and check its connection logs.",
+    "tunneling_tools": "Find where the tunnel goes (command line) and block it; check which internal hosts were reached through it.",
+    "cryptominer_activity": "Stop the miner and find how it got in: miners usually come with a wider compromise.",
+    "domain_discovery": "Check who ran these commands; if it was not an administrator, look for lateral movement from this host.",
+    "credential_theft_tools": "Assume the listed credentials are stolen: reset them (for DCSync or NTDS, the whole domain including krbtgt twice).",
+    "defense_impairment": "Re-enable the protection, then check what ran after it was turned off.",
+    "service_stop_impact": "Isolate the host now: stopping backups and databases usually happens minutes before encryption.",
+    "lateral_movement_tools": "List the remote hosts in the command lines and check each of them for the same activity.",
+    "exfiltration_tools": "Check proxy/firewall logs for how much data left and where it went; preserve the tool's config file.",
+    "persistence_commands": "Find the autostart entry the command created and record it before removing it.",
+    "reverse_shell_command": "Escalate: block the remote address in the command line and isolate the host.",
+    "webshell_activity": "Find the web shell file in the web root (newest .aspx/.jsp/.php files) and check web server logs for the requests.",
+    "uac_bypass": "Escalate: something gained administrator rights without a prompt; check the child process.",
+    "service_spawned_shell": "Check the service's logs for the request that started the shell; patch the service.",
+    "process_ghosting": "Escalate: dump the process (it has no file on disk) and analyse it.",
+    "skeleton_key_patch": "Escalate immediately: reboot the domain controller after preserving evidence, and reset all privileged passwords.",
+    "vulnerable_driver_loaded": "Check whether a hardware utility needs this driver; if not, treat it as an attempt to disable security tools.",
+    "direct_syscalls": "Ask an analyst to examine the listed process; extract its memory and scan it.",
+    "shell_with_network": "Look up the remote address and isolate the host if it is not one of yours.",
+    "yara_memory_match": "Check what the matched rule describes; for a malware-family rule, treat the process as infected.",
+    "unix_code_injection": "Ask an analyst to check the region; ignore it for known JIT programs.",
+    "linux_kernel_hooks": "Escalate to a specialist: kernel hooks mean a rootkit; do not trust tools running on this host.",
+    "linux_keyboard_notifier": "Escalate: keystrokes on this host, including passwords, may have been captured.",
+    "linux_shared_creds": "Escalate: a rootkit gave this process root; do not trust tools running on this host.",
+    "linux_fileless_exec": "Dump the process memory: the program exists nowhere else.",
+    "mac_kernel_hooks": "Escalate to a specialist: kernel hooks mean a rootkit.",
 }
 # Legitimate explanations an analyst should rule out, by rule.
 ALTERNATIVES = {
@@ -99,6 +125,22 @@ ALTERNATIVES = {
     "memory_network_indicators": "Cached web pages, configuration of legitimate software and old connections "
                                  "leave addresses in memory.",
     "correlation_same_file": "A legitimate per-user program also appears in autostart, Shimcache and the file list.",
+    "remote_access_tools": "Approved IT support or remote-work software.",
+    "tunneling_tools": "Developers and administrators use ngrok, ssh forwarding or cloudflared for legitimate access.",
+    "domain_discovery": "Administrators and IT scripts run these commands for normal work.",
+    "credential_theft_tools": "An authorised penetration test or red-team exercise.",
+    "defense_impairment": "IT troubleshooting, or software installers that add Defender exclusions.",
+    "service_stop_impact": "Planned maintenance or a backup job stopping its own services.",
+    "exfiltration_tools": "Approved backup or file-sync jobs.",
+    "lateral_movement_tools": "Administrators use PsExec and PowerShell remoting for normal work.",
+    "persistence_commands": "Software installers and IT deployment scripts create autostart entries.",
+    "vulnerable_driver_loaded": "Hardware monitoring, overclocking or vendor update tools ship some of these drivers.",
+    "direct_syscalls": "Some security products, anti-cheat engines and games make direct system calls.",
+    "shell_with_network": "Administrators' PowerShell scripts downloading updates or calling APIs.",
+    "yara_memory_match": "Generic or hunting rules can match legitimate software; check the rule's description.",
+    "unix_code_injection": "JIT engines (Java, Node.js, browsers) and some interpreters create such memory.",
+    "linux_keyboard_notifier": "Accessibility, input-method or remote-console modules.",
+    "uac_bypass": "Rare; some administrative scripts launch from these programs.",
 }
 TIER_NEXT_STEP = {
     "confirmed": "Escalate to incident response with this report.",
