@@ -1,0 +1,49 @@
+# Online IP reputation feeds used when IP reputation is on (the default; off with --offline).
+#
+# Only feed lists are downloaded; no address from your image is sent to these sites.
+# Downloads are cached for 6 hours in out/.osint_feed_cache.json.
+#
+#   name     short id shown in evidence ("ReputationSources")
+#   url      plain list, one IPv4 address or CIDR per line ('#' and ';' comments ignored),
+#            CSV with the address in any column, or Spamhaus-style JSON lines with "cidr"
+#   weight   how much a match counts: 10+ = Malicious on its own, 4-9 = Suspicious
+#   label    what a match means, shown to the analyst
+#   enabled  false to keep an entry without using it
+#   needs    environment variable that must be set (the feed is skipped without it)
+#
+# Add your own company or vendor lists here; no code change is needed.
+
+feeds:
+  - name: spamhaus_drop
+    url: https://www.spamhaus.org/drop/drop_v4.json
+    weight: 10
+    label: "Spamhaus DROP: network hijacked or run by criminals (do not route)"
+
+  - name: feodo
+    url: https://feodotracker.abuse.ch/downloads/ipblocklist.csv
+    weight: 10
+    label: "Feodo Tracker: botnet C2 server (small list, rarely updated)"
+
+  - name: threatfox
+    type: threatfox_api
+    needs: ABUSECH_AUTH_KEY          # free key from https://auth.abuse.ch/
+    weight: 8
+    label: "ThreatFox: IOC reported for a malware family"
+
+  - name: blocklist_de
+    url: https://lists.blocklist.de/lists/all.txt
+    weight: 4
+    label: "blocklist.de: reported attacking servers (brute force, scans) in the last 48 hours"
+
+  - name: tor_exit
+    url: https://check.torproject.org/torbulkexitlist
+    weight: 3
+    label: "Tor exit node (anonymised traffic; not malicious by itself)"
+
+  # Example optional feed (attackers seen by NetAPI's honeypots, CC BY 4.0 per the provider).
+  # Overlaps with blocklist.de; enable one or both as you prefer.
+  - name: netapi_honeypot
+    url: https://netapi.com/api2/netapi-compromised-ips.txt
+    weight: 4
+    label: "NetAPI: seen attacking honeypot sensors in the last 48 hours"
+    enabled: false

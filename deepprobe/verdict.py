@@ -14,7 +14,7 @@ never outvoted.  The numeric score is kept for analysts who want it.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 from .engines import pid_of
 
@@ -156,6 +156,11 @@ def tier_of(finding: Dict[str, Any]) -> str:
     if fid.startswith("correlation_"):
         return {"strong": "confirmed", "medium": "suspicious", "system_wide": "suspicious"}.get(
             finding.get("confidence", "weak"), "context")
+    if fid == "suspicious_network_malicious_ip":
+        # Confirmed only when a source rates an address Malicious; a Suspicious reputation
+        # (attacker lists, crowd reports) is something to review, not proof.
+        rated = [str(e.get("reputation", "")) for e in finding.get("evidence", []) or [] if isinstance(e, dict)]
+        return "confirmed" if (not rated or "Malicious" in rated) else "suspicious"
     if fid in CONFIRMED_RULES:
         return "confirmed"
     return "suspicious" if int(finding.get("weight", 0)) >= 5 else "context"

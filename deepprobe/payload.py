@@ -329,6 +329,8 @@ def run(runner, findings: List[dict], vad_lookup, base_dir: Path, ioc_ips: set,
             info = looked[ip]
             item["Reputation"] = info.get("reputation", "")
             item["ReputationSources"] = info.get("osint_sources", "")
+            if info.get("osint_labels"):
+                item["ReputationMeaning"] = info["osint_labels"]
             if info.get("country") not in (None, "", "N/A"):
                 item["Country"] = info["country"]
             if info.get("reputation") == "Malicious" and not item["KnownBad"]:

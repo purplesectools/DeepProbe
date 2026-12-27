@@ -28,7 +28,7 @@ as a fast first pass for experienced DFIR people.
 | **Attacker tooling** | Remote-access tools, tunnels and Tor, miners, PsExec/Impacket, rclone/MEGA, Kerberoasting, DCSync, web shells, reverse shells, UAC bypass, vulnerable drivers (BYOVD), Skeleton Key, process ghosting |
 | **Known malware families** | YARA on extracted code, and optionally on all process memory; one click downloads the YARA Forge rule set (about 5,000 rules), then it refreshes itself weekly |
 | **Injected code, extracted** | Injected regions are cut out of process memory, hashed (SHA-256, imphash), PE-parsed and YARA-scanned |
-| **Network indicators in memory** | IPs and URLs found inside a suspicious region, with online reputation (on by default) |
+| **Network indicators in memory** | IPs and URLs found inside a suspicious region, with online reputation (on by default, works without any API key) |
 | **Linked findings** | Findings joined by process, parent-child, shared file or shared payload, with a case graph and an evidence model |
 | **Timeline with meaning** | Key moments, with what each timestamp actually means (execution, file time, capture), up to the moment of capture |
 | **MITRE ATT&CK with provenance** | Each technique shows why it was mapped. Known malware with similar techniques, weighted so common techniques count less |
@@ -416,7 +416,7 @@ Lists every case in `out/` with verdict, image, OS, finding counts and analysis 
 | Section | Options |
 |---|---|
 | **AI** | Ollama status and address; model to use (installed models listed, with a **Download** button for recommended ones); optional Gemini API key for cloud AI |
-| **IP reputation** | Online by default (on/off); optional AbuseIPDB API key; optional abuse.ch Auth-Key (free, needed for ThreatFox) |
+| **IP reputation** | Online by default (on/off). Works with no key (feeds.yaml blocklists, AlienVault OTX, GreyNoise). Optional free keys: GreyNoise, OTX, abuse.ch (ThreatFox), AbuseIPDB |
 | **Code extraction and YARA** | Extraction on/off; how many processes to dump (1–10, default 3); **Download YARA Forge core rules**; **YARA scan all process memory** (off by default; slower); upload `.yar` / `.yara` files |
 | **MITRE ATT&CK data** | Version and last refresh; **Refresh ATT&CK data now** |
 
@@ -487,6 +487,8 @@ Set these in `.env` (Compose) or your shell.
 | `OLLAMA_NUM_CTX` | 4096 | Context window sent to Ollama |
 | `OLLAMA_KEEP_ALIVE_REQ` | 30m | How long Ollama keeps the model loaded |
 | `ABUSECH_AUTH_KEY` | unset | Free abuse.ch key (auth.abuse.ch); enables the ThreatFox feed |
+| `GREYNOISE_API_KEY` | unset | Free GreyNoise key; without it GreyNoise answers only a few lookups a day |
+| `OTX_API_KEY` | unset | Free AlienVault OTX key (OTX also works without one) |
 | `DEEPPROBE_OFFLINE` | unset | `1` turns online IP reputation off by default |
 | `DEEPPROBE_NO_ATTACK_UPDATE` | unset | `1` stops the daily background ATT&CK refresh (air-gapped sites) |
 | `DEEPPROBE_JOBS` | 3 | Parallel plugins for scans started from the UI |
@@ -585,6 +587,7 @@ weight once. Links add a fraction of the weight of what they join. Score bands a
 | `rules/` | YARA rules (`.yar`, `.yara`) used to scan extracted code, and all process memory when enabled. See [rules/README.md](./rules/README.md) |
 | `attack/memory_coverage.yaml` | ATT&CK techniques visible in memory; source of `doc/coverage.md` |
 | `iocs/` | Local IP blocklists for offline enrichment |
+| `feeds.yaml` | Online IP reputation feeds: URL, weight and meaning of each. Keyless by default (Spamhaus DROP, Feodo Tracker, blocklist.de, Tor exits); ThreatFox with a free abuse.ch key. Add your own lists here |
 | `attack/software_techniques.json` | Malware-to-technique data from MITRE ATT&CK, refreshed in the background once a day |
 | `attack/custom_map.yaml` | Your own malware families and techniques, merged with the MITRE data |
 | `.streamlit/config.toml` | UI theme |
@@ -612,9 +615,10 @@ Review the learned file, then merge it into `baseline.yaml`. Findings a baseline
 
 - **Memory images and findings stay on your machine.** The AI runs locally through Ollama unless you
   add a Gemini key.
-- **Online IP reputation sends only IP addresses**, to abuse.ch feeds and ipinfo.io, and to AbuseIPDB
-  if you add a key. At most 40 lookups per scan. Turn it off with `--offline`, `DEEPPROBE_OFFLINE=1`
-  or the Settings toggle.
+- **Online IP reputation** downloads the blocklists in `feeds.yaml` and checks addresses locally against
+  them; nothing from your image is sent to those sites. Single external addresses are sent to
+  AlienVault OTX, GreyNoise and ipinfo.io (and AbuseIPDB with a key) to look them up. Private
+  addresses are never sent. Turn it off with `--offline`, `DEEPPROBE_OFFLINE=1` or the Settings toggle.
 - **The ATT&CK refresh** downloads public data from MITRE's GitHub. **YARA Forge** rules are fetched from GitHub
   when you press Download, then re-fetched weekly at scan start; nothing is downloaded until you choose to.
 

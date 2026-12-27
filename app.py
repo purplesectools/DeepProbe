@@ -373,8 +373,10 @@ def run_analysis_and_show_progress(case_name, memory_file_path, ip_enrichment_ap
 
     st.session_state.analysis_logs = []
     env = dict(os.environ)
-    if st.session_state.get("abusech_key"):
-        env["ABUSECH_AUTH_KEY"] = st.session_state.abusech_key     # via environment, not the command line
+    for k_state, k_env in (("abusech_key", "ABUSECH_AUTH_KEY"), ("greynoise_key", "GREYNOISE_API_KEY"),
+                           ("otx_key", "OTX_API_KEY")):
+        if st.session_state.get(k_state):
+            env[k_env] = st.session_state[k_state]          # via environment, not the command line
     process = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding='utf-8', errors='replace', bufsize=1, env=env
@@ -2394,6 +2396,8 @@ def _settings_defaults():
     ss = st.session_state
     ss.setdefault("opt_online", not bool(os.environ.get("DEEPPROBE_OFFLINE")))
     ss.setdefault("abusech_key", os.environ.get("ABUSECH_AUTH_KEY", ""))
+    ss.setdefault("greynoise_key", os.environ.get("GREYNOISE_API_KEY", ""))
+    ss.setdefault("otx_key", os.environ.get("OTX_API_KEY", ""))
     ss.setdefault("opt_payload", True)
     ss.setdefault("opt_payload_max", 3)
     ss.setdefault("opt_yara_memory", os.environ.get("DEEPPROBE_YARA_SCAN_MEMORY", "") == "1")
@@ -2540,12 +2544,28 @@ def render_settings_page():
                                                 value=st.session_state.opt_online)
         st.session_state.ip_enrichment_api_key = st.text_input(
             "AbuseIPDB API key (optional)", value=st.session_state.ip_enrichment_api_key, type="password")
+        st.caption("Without any key: blocklists in feeds.yaml (Spamhaus DROP, Feodo, blocklist.de, Tor exits), "
+                   "AlienVault OTX community reports, and GreyNoise (a few lookups a day). Free keys below "
+                   "raise limits and add sources.")
+        st.session_state.greynoise_key = st.text_input(
+            "GreyNoise API key (optional, free: viz.greynoise.io)", value=st.session_state.greynoise_key,
+            type="password", help="Without a key GreyNoise answers only a few lookups a day.")
+        st.session_state.otx_key = st.text_input(
+            "AlienVault OTX API key (optional, free: otx.alienvault.com)", value=st.session_state.otx_key,
+            type="password", help="OTX answers without a key; a key gives higher limits.")
         st.session_state.abusech_key = st.text_input(
             "abuse.ch Auth-Key (optional, free: auth.abuse.ch)", value=st.session_state.abusech_key, type="password",
             help="Needed for the ThreatFox feed since June 2025. Without it, Feodo Tracker and SSLBL are still used.")
         n_ioc = sum(1 for f in (BASE_DIR / "iocs").glob("*") if f.is_file() and f.suffix != ".md") \
             if (BASE_DIR / "iocs").exists() else 0
-        st.caption(f"Only IP addresses are sent (abuse.ch feeds, ipinfo.io, AbuseIPDB with a key). Local IOC lists "
+        try:
+            from deepprobe.enrichment import load_feed_config
+            _fl = ", ".join(f["name"] + (" (key)" if f.get("needs") else "") for f in load_feed_config())
+        except Exception:
+            _fl = "see feeds.yaml"
+        st.caption(f"Reputation feeds (downloaded, checked locally; edit feeds.yaml to add more): {_fl}.")
+        st.caption(f"Single external addresses are sent to AlienVault OTX, GreyNoise, ipinfo.io and AbuseIPDB (with a "
+                   f"key); private addresses never are. Local IOC lists "
                    f"in iocs/: {n_ioc} file(s), always used.")
 
     with right:
@@ -2814,7 +2834,8 @@ def render_home_page(status_text_global, progress_bar_global):
         o1, o2, o3 = st.columns(3)
         online_enrichment = o1.checkbox(
             "Check IP reputation online", value=st.session_state.opt_online,
-            help="IP addresses only are sent to abuse.ch feeds and ipinfo.io (and AbuseIPDB with a key in Settings). "
+            help="Blocklists in feeds.yaml are downloaded and checked locally; single external addresses go to "
+                 "AlienVault OTX, GreyNoise and ipinfo.io (and AbuseIPDB with a key in Settings). "
                  "Turn off for air-gapped or sensitive cases; local IOC lists are always used.")
         st.session_state.opt_payload = o2.checkbox(
             "Extract injected code", value=st.session_state.opt_payload,

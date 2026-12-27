@@ -516,6 +516,144 @@ def test_threatfox_needs_auth_key_and_is_skipped_cleanly(monkeypatch, capsys, tm
     monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
     e = enrichment.Enricher(online=True)
     assert "threatfox" not in e.feeds and calls == []
-    assert "needs a free abuse.ch Auth-Key" in capsys.readouterr().out
+    assert "threatfox skipped: it needs ABUSECH_AUTH_KEY" in capsys.readouterr().out
+    assert e.status["threatfox"] == "skipped: needs ABUSECH_AUTH_KEY"
     e = enrichment.Enricher(online=True, abusech_key="k123")
     assert calls == [{"Auth-Key": "k123"}] and "198.51.100.9" in e.feeds["threatfox"]
+
+
+def test_feeds_are_configurable_and_keyless_reputation_works(monkeypatch, tmp_path):
+    """Without any key, Spamhaus DROP (CIDR), blocklist.de and Tor still give a reputation."""
+    from deepprobe import enrichment
+    import requests
+    monkeypatch.delenv("ABUSECH_AUTH_KEY", raising=False)
+    bodies = {
+        "drop": '{"cidr":"203.0.113.0/24","sblid":"SBL1","rir":"ripencc"}\n{"type":"metadata","timestamp":1}\n',
+        "bl": "198.51.100.7\n198.51.100.8\n",
+        "tor": "192.0.2.50\n",
+    }
+
+    class R:
+        def __init__(self, t): self.text = t
+        def raise_for_status(self): pass
+    monkeypatch.setattr(requests, "get", lambda url, **k: R(bodies[url.split("//")[1].split(".")[0]]))
+    cfg = tmp_path / "feeds.yaml"
+    cfg.write_text("""feeds:
+  - {name: spamhaus_drop, url: "https://drop.example/x", weight: 10, label: "Spamhaus DROP"}
+  - {name: blocklist_de, url: "https://bl.example/x", weight: 4, label: "blocklist.de attackers"}
+  - {name: tor_exit, url: "https://tor.example/x", weight: 3, label: "Tor exit node"}
+  - {name: off, url: "https://never.example/x", weight: 10, enabled: false}
+  - {name: threatfox, type: threatfox_api, needs: ABUSECH_AUTH_KEY, weight: 8}
+""")
+    e = enrichment.Enricher(online=True, feeds_file=cfg, cache_path=tmp_path / "cache.json")
+    assert "off" not in e.config and e.status["threatfox"].startswith("skipped")
+    drop = e.lookup("203.0.113.77")                     # inside the DROP /24
+    assert drop["reputation"] == "Malicious" and drop["osint_sources"] == "spamhaus_drop"
+    assert e.lookup("198.51.100.7")["reputation"] == "Suspicious"
+    tor = e.lookup("192.0.2.50")
+    assert tor["reputation"] == "Unknown" and "Tor exit" in tor["osint_labels"]
+    assert e.lookup("8.8.8.8")["osint_sources"] == "none"
+    # the cache is reused, and invalidated when the feed list changes
+    monkeypatch.setattr(requests, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("refetch")))
+    assert enrichment.Enricher(online=True, feeds_file=cfg, cache_path=tmp_path / "cache.json") \
+        .lookup("203.0.113.5")["reputation"] == "Malicious"
+    cfg.write_text(cfg.read_text().replace("enabled: false", "enabled: true"))
+    try:
+        enrichment.Enricher(online=True, feeds_file=cfg, cache_path=tmp_path / "cache.json")
+        refetched = False
+    except AssertionError:
+        refetched = True
+    assert refetched is False      # fetch errors are caught per feed, never raised
+    assert enrichment.parse_feed("# c\n1.2.3.4,foo\n; x\n10.0.0.0/8 ; SBL\nnot an ip\n") == {"1.2.3.4", "10.0.0.0/8"}
+
+
+def test_shipped_feeds_file_is_valid():
+    from deepprobe.enrichment import load_feed_config
+    feeds = load_feed_config(ROOT / "feeds.yaml")
+    names = [f["name"] for f in feeds]
+    assert "sslbl" not in names and {"spamhaus_drop", "blocklist_de", "threatfox"} <= set(names)
+    assert "netapi_honeypot" not in names               # example feed, off by default
+    assert all(f.get("url") or f.get("type") == "threatfox_api" for f in feeds)
+
+
+class _Resp:
+    def __init__(self, code=200, data=None, text=""):
+        self.status_code, self._data, self.text = code, data or {}, text
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+def _fake_services(otx, greynoise):
+    """requests.get stand-in: OTX and GreyNoise answers by IP; everything else 404."""
+    def get(url, **kw):
+        if "otx.alienvault.com" in url:
+            ip = url.split("/IPv4/")[1].split("/")[0]
+            return _Resp(data=otx.get(ip, {"pulse_info": {"count": 0, "pulses": []}}))
+        if "api.greynoise.io" in url:
+            ip = url.rsplit("/", 1)[1]
+            v = greynoise.get(ip)
+            return v if isinstance(v, _Resp) else _Resp(404) if v is None else _Resp(data=v)
+        return _Resp(404)
+    return get
+
+
+def test_reputation_without_any_key_uses_otx_and_greynoise(monkeypatch, tmp_path):
+    from deepprobe import enrichment
+    import requests
+    for k in ("ABUSECH_AUTH_KEY", "OTX_API_KEY", "GREYNOISE_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    otx = {
+        "203.0.113.10": {"pulse_info": {"count": 7, "pulses": [{"malware_families": [{"display_name": "Cobalt Strike"}]}]},
+                         "country_code": "NL"},
+        "203.0.113.11": {"pulse_info": {"count": 1, "pulses": []}},
+        "8.8.8.8": {"pulse_info": {"count": 50, "pulses": []}, "validation": [{"source": "whitelist"}]},
+    }
+    gn = {"203.0.113.10": {"classification": "malicious", "noise": True, "riot": False},
+          "8.8.8.8": {"classification": "benign", "riot": True, "name": "Google Public DNS"}}
+    monkeypatch.setattr(requests, "get", _fake_services(otx, gn))
+    cfg = tmp_path / "feeds.yaml"
+    cfg.write_text("feeds: []\n")
+    e = enrichment.Enricher(online=True, feeds_file=cfg)
+    bad = e.lookup("203.0.113.10")              # OTX 7 pulses (+5) + GreyNoise malicious (+6)
+    assert bad["reputation"] == "Malicious" and bad["country"] == "NL"
+    assert "Cobalt Strike" in bad["osint_labels"] and "greynoise" in bad["osint_sources"]
+    assert e.lookup("203.0.113.11")["reputation"] == "Unknown"      # one crowd report alone is not enough
+    good = e.lookup("8.8.8.8")                   # in many pulses, but allowlisted and a known business service
+    assert good["reputation"] == "Benign" and "Google Public DNS" in good["osint_labels"]
+
+
+def test_otx_alone_is_never_malicious_and_rate_limits_switch_service_off(monkeypatch, tmp_path, capsys):
+    from deepprobe import enrichment
+    import requests
+    monkeypatch.delenv("GREYNOISE_API_KEY", raising=False)
+    otx = {"198.51.100.20": {"pulse_info": {"count": 40, "pulses": []}}}
+    calls = []
+    base = _fake_services(otx, {"198.51.100.20": _Resp(429), "198.51.100.21": _Resp(429)})
+
+    def get(url, **kw):
+        calls.append(url)
+        return base(url, **kw)
+    monkeypatch.setattr(requests, "get", get)
+    cfg = tmp_path / "feeds.yaml"
+    cfg.write_text("feeds: []\n")
+    e = enrichment.Enricher(online=True, feeds_file=cfg)
+    assert e.lookup("198.51.100.20")["reputation"] == "Suspicious"
+    e.lookup("198.51.100.21")
+    assert sum("greynoise" in c for c in calls) == 1          # stopped after the daily-limit answer
+    assert "greynoise lookups stopped" in capsys.readouterr().out
+    e.lookup("198.51.100.20")
+    assert sum("otx" in c for c in calls) == 2                 # second lookup of the same IP is cached
+
+
+def test_suspicious_reputation_is_not_confirmed():
+    from deepprobe.verdict import tier_of
+    f = {"id": "suspicious_network_malicious_ip", "weight": 10,
+         "evidence": [{"ip": "203.0.113.5", "reputation": "Suspicious"}]}
+    assert tier_of(f) == "suspicious"
+    f["evidence"].append({"ip": "203.0.113.6", "reputation": "Malicious"})
+    assert tier_of(f) == "confirmed"

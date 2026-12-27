@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.5.1
+
+- **IP reputation works without any key.** Online feeds are now configured in `feeds.yaml`
+  (URL, weight, meaning). Defaults: Spamhaus DROP (CIDR blocks), Feodo Tracker, blocklist.de and the
+  Tor exit list, plus ThreatFox when a free abuse.ch Auth-Key is set. SSLBL was removed: abuse.ch
+  deprecated it on 2025-01-03 and it is empty (thanks to the reporter of the feeds issue).
+- **Per-IP lookups without a key:** AlienVault OTX community reports (several reports = Suspicious,
+  never Malicious on their own; OTX's allowlist marks known-good addresses) and GreyNoise
+  (malicious / benign scanner / known business service). Free GreyNoise and OTX keys can be added in
+  Settings. A service that rate-limits or fails is switched off for the rest of the scan; each IP is
+  looked up once per scan. Known business services and allowlisted addresses are rated "Benign".
+- **Correctness:** a connection to an address rated only *Suspicious* is no longer "confirmed attack
+  behaviour"; confirmation needs a source rating it Malicious.
+- Each match carries what it means ("ReputationMeaning", e.g. "Tor exit node", "seen attacking"),
+  and attacker/anonymiser lists score lower than C2 lists. The feed cache is refreshed when
+  `feeds.yaml` changes. Example optional feed (NetAPI honeypot attackers) documented, off by default.
+
 ## 2.5.0
 
 Coverage and correctness audit. Detection rules: Windows 65 -> 84, Linux 14 -> 33, macOS 9 -> 22.

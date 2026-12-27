@@ -84,6 +84,7 @@ services:
       - ./memory:/app/memory         # place memory dumps here on your host
       - ./out:/app/out               # analysis results saved here on your host
       - ./iocs:/app/iocs:ro          # optional local IP blocklists (offline enrichment)
+      - ./feeds.yaml:/app/feeds.yaml:ro   # online reputation feeds (edit to add your own)
       - ./rules:/app/rules           # YARA rules for extracted code (Settings can add files here)
       - ./attack:/app/attack         # ATT&CK technique map + your attack/custom_map.yaml
       - vol_symbols:/home/deepprobe/.cache/volatility3   # Windows symbols, downloaded once per kernel
